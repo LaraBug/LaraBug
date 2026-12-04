@@ -123,7 +123,7 @@ class Client
     {
         // Short, since the flush may run while a worker is still held, and
         // the first failure ends it anyway.
-        return $this->post(['body' => $json, 'timeout' => 5]);
+        return $this->postJson($json, ['timeout' => 5]);
     }
 
     /**
@@ -161,7 +161,7 @@ class Client
         $startedAt = hrtime(true);
 
         try {
-            $response = $this->post(['json' => $payload, ...$options]);
+            $response = $this->postJson(json_encode($payload, JSON_THROW_ON_ERROR), $options);
         } catch (TransferException) {
             $response = null;
         } catch (Exception) {
@@ -178,18 +178,52 @@ class Client
     }
 
     /**
+     * POST a JSON body, gzip compressed once the server has said it reads
+     * gzip, and sent once more as it is when the server could not read it.
+     *
+     * @param  array<string, mixed>  $options  Guzzle request options, the body aside.
+     *
+     * @throws TransferException When there is no answer at all.
+     */
+    protected function postJson(string $json, array $options): ResponseInterface
+    {
+        $compression = Compression::forConfiguredServer();
+
+        $compressed = $compression->compress($json);
+
+        if ($compressed !== null) {
+            $response = $this->post(['body' => $compressed, ...$options], ['Content-Encoding' => 'gzip']);
+
+            $refused = $compression->refusedCompressedBody($response);
+
+            $compression->learnFrom($response);
+
+            if (! $refused) {
+                return $response;
+            }
+        }
+
+        $response = $this->post(['body' => $json, ...$options]);
+
+        $compression->learnFrom($response);
+
+        return $response;
+    }
+
+    /**
      * POST to the server. Answers with whatever the server answered, error
      * statuses included.
      *
      * @param  array<string, mixed>  $options  Guzzle request options, the body among them.
+     * @param  array<string, string>  $headers  Sent beside the ones every request carries.
      *
      * @throws TransferException When there is no answer at all.
      */
-    protected function post(array $options): ResponseInterface
+    protected function post(array $options, array $headers = []): ResponseInterface
     {
         try {
             return $this->getGuzzleHttpClient()->request('POST', config('larabug.server'), [
-                'headers' => $this->headers(),
+                'headers' => [...$this->headers(), ...$headers],
                 // Unset means verify, as it did on Guzzle 7. Guzzle 8 rejects a
                 // null here, and with it every report.
                 'verify' => config('larabug.verify_ssl') ?? true,

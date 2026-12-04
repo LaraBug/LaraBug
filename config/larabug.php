@@ -198,6 +198,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Compression
+    |--------------------------------------------------------------------------
+    |
+    | A body of `threshold` bytes or more is sent gzip compressed, which takes
+    | a batch of telemetry to about a tenth of its size. Only to a server that
+    | has said it reads gzip: until one of its answers says so, and for a self
+    | hosted server from before compression, every body goes as it is. A body
+    | the server could not read compressed is sent again as it is. Needs the
+    | zlib extension, without which nothing is compressed.
+    |
+    */
+    'compression' => [
+        'enabled' => env('LB_COMPRESS', true),
+        'threshold' => env('LB_COMPRESS_THRESHOLD', 1024),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Retry buffer
     |--------------------------------------------------------------------------
     |

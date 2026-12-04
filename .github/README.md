@@ -69,6 +69,15 @@ LB_RETRY_BUFFER_SLOW_ANSWER=2
 
 The path defaults to `storage/larabug/retry-buffer` and the age is in seconds. Past the age bound an event is dropped. Past the count or size bound the oldest telemetry goes first, and exceptions only once no telemetry is left. Every server keeps its own buffer, so the path has to be writable by both the web server and the user the scheduler runs as.
 
+## Compression
+
+Bodies of 1 KB or more are sent gzip compressed once the LaraBug server has said it reads gzip, which it does with an `Accept-Encoding: gzip` header on its answers. A batch of telemetry shrinks to about a tenth of its size. A self hosted server that does not say so is sent every body as it is, and a compressed body the server could not read is sent once more uncompressed. What the server said is remembered in `storage/larabug/accepts-gzip`. Without the zlib extension nothing is compressed.
+
+```
+LB_COMPRESS=true
+LB_COMPRESS_THRESHOLD=1024
+```
+
 ## SDK version
 
 Every request the SDK sends carries an `X-LaraBug-Sdk` header naming the SDK, PHP and Laravel versions, for example `larabug-php/4.0.2 php/8.4.27 laravel/13.42.0`. The SDK version is read from Composer and is `unknown` when Composer does not list the package. An event flushed from the retry buffer carries the version that sent it, not the one that kept it.

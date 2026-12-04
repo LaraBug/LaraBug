@@ -2,6 +2,10 @@
 
 All notable changes to `larabug` will be documented in this file
 
+## 4.1.0 - 2026-12-04
+
+- Bodies of 1 KB or more are sent gzip compressed, which takes a batch of telemetry to about a tenth of its size (a batch of a hundred requests goes from 190 KB to 24 KB). Only to a server that has said it reads gzip, with `Accept-Encoding: gzip` on its answers: until it has, every body goes as it is, so a self hosted server from before compression never receives one. That server would not answer with a 415 but with a 404 or a 422, having found no project or no exception in the body. What the server said is remembered in `storage/larabug/accepts-gzip`. A compressed body the server could not read (a 400, 413 or 415, or a refusal without the header from a server that no longer reads gzip) is sent once more as it is, and the server is not sent gzip again until it says it reads it. Switch it off with `LB_COMPRESS=false`, or move the threshold with `LB_COMPRESS_THRESHOLD` (in bytes). Without the zlib extension nothing is compressed. Compressing costs about 0.6 ms per hundred requests.
+
 ## 4.0.5 - 2026-11-28
 
 - No change to the package itself. Its test suite no longer leaks from one test into the next: a log line a test left in the buffer was sent when the garbage collector reached its handler, during some later test, where it paused that test's retry buffer or started a trace. Which test that was depended on the collector, so the suite failed on some PHP, Laravel and Guzzle versions only. CI also retries installing PHP, which now and then failed before any test ran.
