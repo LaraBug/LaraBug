@@ -4,6 +4,7 @@ namespace LaraBug\Tests;
 
 use Closure;
 use LaraBug\ServiceProvider;
+use LaraBug\Http\Compression;
 use LaraBug\Http\RetryBuffer;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Support\LimitBackoff;
@@ -34,6 +35,10 @@ class TestCase extends \Orchestra\Testbench\TestCase
         $this->retryBufferPath = sys_get_temp_dir().'/larabug-retry-buffer-'.bin2hex(random_bytes(6));
 
         config(['larabug.retry_buffer.path' => $this->retryBufferPath]);
+
+        // What a server said about gzip outlives a request on purpose, so it
+        // would otherwise carry from one test into the next.
+        Compression::reset("{$this->retryBufferPath}-accepts-gzip");
     }
 
     protected function tearDown(): void
@@ -41,6 +46,7 @@ class TestCase extends \Orchestra\Testbench\TestCase
         $this->discardBufferedLogLines();
 
         (new Filesystem())->deleteDirectory($this->retryBufferPath);
+        @unlink("{$this->retryBufferPath}-accepts-gzip");
 
         RetryBuffer::reset();
 
