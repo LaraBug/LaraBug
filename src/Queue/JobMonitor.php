@@ -7,6 +7,7 @@ use LaraBug\Http\Client;
 use LaraBug\Filters\DataFilter;
 use LaraBug\Mail\ExecutionMail;
 use Illuminate\Contracts\Queue\Job;
+use LaraBug\Support\ExceptionGrouping;
 use Illuminate\Support\Facades\Request;
 use LaraBug\Support\ExceptionReporting;
 
@@ -182,12 +183,15 @@ class JobMonitor
             'exception' => [
                 'class' => $exception::class,
                 'message' => $exception->getMessage(),
-                'code' => $exception->getCode(),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
                 'error' => $exception->getTraceAsString(), // Stack trace goes in the error field
                 'storage' => array_filter($storage), // Server/headers data goes in the storage field
                 'environment' => config('app.env', 'production'),
+                // The same code and fingerprint as the handler's report of
+                // this exception, so both land in the same issue. A server
+                // that predates either field ignores it.
+                ...ExceptionGrouping::fields($exception),
             ],
         ];
     }

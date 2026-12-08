@@ -16,6 +16,7 @@ use LaraBug\Support\ExceptionReporting;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Foundation\Exceptions\Handler;
 use Workbench\App\Exceptions\InactiveRecipient;
+use Workbench\App\Exceptions\ReceiptDeadlocked;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Orchestra\Testbench\Attributes\WithMigration;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -64,6 +65,32 @@ class FailedJobExceptionReportingTest extends TestCase
 
         $this->assertSame(RuntimeException::class, $record['exception']['class']);
         $this->assertSame('Receipt could not be delivered', $record['exception']['message']);
+    }
+
+    #[Test]
+    public function a_job_that_fails_with_a_coded_exception_carries_its_code_and_fingerprint()
+    {
+        Queue::push(new DeliverReceipt(ReceiptDeadlocked::class));
+
+        $this->work();
+
+        $exception = $this->failedRecord()['exception'];
+
+        $this->assertSame('40001', $exception['code']);
+        $this->assertSame('receipt-deadlocked', $exception['fingerprint']);
+    }
+
+    #[Test]
+    public function a_job_that_fails_with_an_uncoded_exception_carries_neither_code_nor_fingerprint()
+    {
+        Queue::push(new DeliverReceipt());
+
+        $this->work();
+
+        $exception = $this->failedRecord()['exception'];
+
+        $this->assertArrayNotHasKey('code', $exception);
+        $this->assertArrayNotHasKey('fingerprint', $exception);
     }
 
     #[Test]

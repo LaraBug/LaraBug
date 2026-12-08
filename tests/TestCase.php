@@ -11,6 +11,7 @@ use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Application;
+use LaraBug\Support\ExceptionGrouping;
 
 class TestCase extends \Orchestra\Testbench\TestCase
 {
@@ -29,6 +30,10 @@ class TestCase extends \Orchestra\Testbench\TestCase
         // The trace is process wide too, so a parent one test continued would
         // otherwise be the parent of whatever the next test reports.
         TraceContext::reset();
+
+        // A fingerprint callback is registered once per process, so one test
+        // registering it would otherwise fingerprint every report after it.
+        ExceptionGrouping::fingerprintUsing(null);
 
         // A directory of its own per test, so an event one test failed to send
         // is never flushed by the next one, nor left in the testbench skeleton.
