@@ -2,6 +2,12 @@
 
 All notable changes to `larabug` will be documented in this file
 
+## 4.2.0 - 2026-12-08
+
+- Exception reports carry the exception's code as a string in `exception.code`, so the server can keep apart two exceptions thrown from the same line with different codes, such as a deadlock and a missing table (a database exception's code is its SQLSTATE). It is left out when the code is 0 or empty. A failed job's record carries it the same way, where it used to send the code as it was, 0 included.
+- An application can now decide how exceptions are grouped into issues with a fingerprint, sent in `exception.fingerprint`. An exception class names its own by implementing `LaraBug\Concerns\Fingerprintable`, and `LaraBug::fingerprintUsing()` registers a callback that receives the throwable and returns a fingerprint or `null`. The exception's own answer wins. A fingerprint is cut to 190 characters, and one that is empty or not valid UTF-8 is left out. A callback or method that throws leaves the report without a fingerprint and never stops it being sent. Failed job records carry the same fingerprint as the handler's report. JavaScript errors carry neither field.
+- A server that predates either field ignores it, so nothing changes until the server uses them.
+
 ## 4.1.0 - 2026-12-04
 
 - Bodies of 1 KB or more are sent gzip compressed, which takes a batch of telemetry to about a tenth of its size (a batch of a hundred requests goes from 190 KB to 24 KB). Only to a server that has said it reads gzip, with `Accept-Encoding: gzip` on its answers: until it has, every body goes as it is, so a self hosted server from before compression never receives one. That server would not answer with a 415 but with a 404 or a 422, having found no project or no exception in the body. What the server said is remembered in `storage/larabug/accepts-gzip`. A compressed body the server could not read (a 400, 413 or 415, or a refusal without the header from a server that no longer reads gzip) is sent once more as it is, and the server is not sent gzip again until it says it reads it. Switch it off with `LB_COMPRESS=false`, or move the threshold with `LB_COMPRESS_THRESHOLD` (in bytes). Without the zlib extension nothing is compressed. Compressing costs about 0.6 ms per hundred requests.

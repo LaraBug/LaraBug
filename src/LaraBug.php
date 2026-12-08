@@ -14,6 +14,7 @@ use LaraBug\Requests\RequestMonitor;
 use Illuminate\Support\Facades\Cache;
 use LaraBug\Livewire\LivewireContext;
 use Illuminate\Foundation\Application;
+use LaraBug\Support\ExceptionGrouping;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Session;
@@ -56,6 +57,19 @@ class LaraBug
     public static function clearContext(): void
     {
         self::$customContext = [];
+    }
+
+    /**
+     * Decide how exceptions are grouped into issues. The callback receives
+     * the throwable and returns a fingerprint, or null to leave the grouping
+     * to LaraBug. An exception that implements Fingerprintable answers for
+     * itself first. Pass null to remove the callback.
+     *
+     * @param (callable(Throwable): ?string)|null $callback
+     */
+    public static function fingerprintUsing(?callable $callback): void
+    {
+        ExceptionGrouping::fingerprintUsing($callback);
     }
 
     public function handle(Throwable $exception, string $fileType = 'php', array $customData = []): mixed
@@ -114,6 +128,15 @@ class LaraBug
                 // The frames collected above walked the PHP wrapper's trace,
                 // which says nothing about where the JavaScript error was.
                 $data['frames'] = [];
+            }
+
+            // A browser error arrives wrapped in an ErrorException made up for
+            // it, which says nothing about the error a code or a fingerprint
+            // could be taken from, so only a PHP exception is given them. A
+            // server that predates either field ignores it, so nothing is
+            // negotiated.
+            if ($fileType !== 'javascript') {
+                $data = [...$data, ...ExceptionGrouping::fields($exception)];
             }
 
             $rawResponse = $this->logError($data, $occurredAt);

@@ -50,6 +50,40 @@ Finally, add `larabug` to your default log stack in `config/logging.php`:
 
 That's it. Every unhandled exception, and every failed queue job, now reports to LaraBug automatically.
 
+## Grouping exceptions into issues
+
+Most applications never need this, because LaraBug groups an exception by where it happens and what it says. Every report also carries the exception's code when it has one, so a database deadlock and a missing table thrown from the same line become two issues (the code of a database exception is its SQLSTATE).
+
+A fingerprint is for when that grouping is wrong for you: one failure that LaraBug splits over many issues because its message changes, or several failures it puts in one issue that you want apart. Every exception with the same fingerprint lands in the same issue, wherever it was thrown and whatever it says. A fingerprint is cut to 190 characters.
+
+An exception class can name its own fingerprint by implementing `Fingerprintable`. Returning `null` hands the decision to the callback below, or to the usual grouping when there is none:
+
+```php
+use LaraBug\Concerns\Fingerprintable;
+
+class PaymentGatewayTimeout extends RuntimeException implements Fingerprintable
+{
+    public function larabugFingerprint(): ?string
+    {
+        return 'payment-gateway-timeout';
+    }
+}
+```
+
+For exceptions you do not own, register a callback once, in the `boot` method of a service provider. It receives the throwable and returns a fingerprint, or `null` for the usual grouping:
+
+```php
+use Throwable;
+use LaraBug\LaraBug;
+use Illuminate\Http\Client\ConnectionException;
+
+LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof ConnectionException
+    ? 'http-connection-failed'
+    : null);
+```
+
+An exception's own fingerprint wins over the callback. A callback or a `larabugFingerprint()` that throws never stops the report: the exception is then sent without a fingerprint.
+
 ## Retry buffer
 
 When the LaraBug server answers with a 5xx or cannot be reached (a deploy, maintenance mode, an outage), the SDK keeps what it was sending on local disk instead of dropping it. Kept events go out again, oldest first, on the next send that succeeds and from `php artisan larabug:flush`. The package schedules that command every minute while something is waiting, so it only needs `schedule:run`. A flush holds a lock, so two processes never send the same event, and it stops at the first server error. A `Retry-After` header on a 5xx is honoured for up to 10 minutes, and a server that cannot be reached holds sends for 30 seconds, so only the first request pays the timeout.

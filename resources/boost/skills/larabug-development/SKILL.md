@@ -90,6 +90,20 @@ use LaraBug\LaraBug;
 LaraBug::context(['order_id' => $order->id, 'gateway' => 'mollie']);
 ```
 
+### Grouping into issues
+
+LaraBug groups an exception by where it is thrown and what it says, and sends its code (a database exception's SQLSTATE) so a deadlock and a missing table on one line stay apart. Only reach for a fingerprint when that grouping is wrong for the application. Every exception with the same fingerprint lands in one issue, and it is cut to 190 characters. An exception class can implement `LaraBug\Concerns\Fingerprintable`, and a callback covers exceptions the application does not own. The exception's own answer wins, and either one returning `null` leaves the usual grouping:
+
+```php
+use Throwable;
+use LaraBug\LaraBug;
+use Illuminate\Http\Client\ConnectionException;
+
+LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof ConnectionException
+    ? 'http-connection-failed'
+    : null);
+```
+
 ### Suppressing noise
 
 - `larabug.except` lists exception classes that are never sent. `NotFoundHttpException` is there by default.
