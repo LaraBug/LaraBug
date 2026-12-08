@@ -2,7 +2,7 @@
 
 All notable changes to `larabug` will be documented in this file
 
-## Unreleased
+## 4.2.0 - 2026-12-08
 
 - Exception reports carry the exception's code as a string in `exception.code`, so the server can keep apart two exceptions thrown from the same line with different codes, such as a deadlock and a missing table (a database exception's code is its SQLSTATE). It is left out when the code is 0 or empty. A failed job's record carries it the same way, where it used to send the code as it was, 0 included.
 - An application can now decide how exceptions are grouped into issues with a fingerprint, sent in `exception.fingerprint`. An exception class names its own by implementing `LaraBug\Concerns\Fingerprintable`, and `LaraBug::fingerprintUsing()` registers a callback that receives the throwable and returns a fingerprint or `null`. The exception's own answer wins. A fingerprint is cut to 190 characters, and one that is empty or not valid UTF-8 is left out. A callback or method that throws leaves the report without a fingerprint and never stops it being sent. Failed job records carry the same fingerprint as the handler's report. JavaScript errors carry neither field.
