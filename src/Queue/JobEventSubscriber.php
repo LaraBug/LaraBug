@@ -116,21 +116,23 @@ class JobEventSubscriber
         $duration = $timing ? (microtime(true) - $timing['start']) * 1000 : null;
         $memory = $timing ? memory_get_usage(true) - $timing['memory_start'] : null;
 
-        $mail = $this->closeMail($event->job);
+        // A job that failed itself with $this->fail() without throwing is
+        // processed too, after its failed record has gone out. So is one that
+        // called $this->release(), but it went back onto the queue rather than
+        // completing. The worker draws the same line before it fires
+        // JobReleased: a job deleted after its release is gone, so it did
+        // complete.
+        $releasedItself = $event->job->isReleased() && ! $event->job->isDeleted();
+
+        $mail = $this->closeMail($event->job, ranToCompletion: ! $event->job->hasFailed() && ! $releasedItself);
 
         unset($this->timings[$jobId]);
 
-        // A job that failed itself with $this->fail() without throwing is
-        // processed too, after its failed record has gone out.
         if ($event->job->hasFailed()) {
             return;
         }
 
-        // A job that called $this->release() is processed too, but it went
-        // back onto the queue rather than completing. The worker draws the
-        // same line before it fires JobReleased: a job deleted after its
-        // release is gone, so it did complete.
-        if ($event->job->isReleased() && ! $event->job->isDeleted()) {
+        if ($releasedItself) {
             $this->monitor->trackJobReleasedItself($event->job, $event->connectionName, $duration, $memory, $mail);
 
             return;
@@ -167,8 +169,11 @@ class JobEventSubscriber
      * The mail a job sent, with its unfinished sends swept in as failures.
      * Empty for a job whose processing was never seen, such as one failed
      * before it could be run.
+     *
+     * A job that ran to completion says so: a queued mailable's send that
+     * neither finished nor threw was called off, not failed.
      */
-    protected function closeMail(Job $job): ExecutionMail
+    protected function closeMail(Job $job, bool $ranToCompletion = false): ExecutionMail
     {
         $key = spl_object_id($job);
 
@@ -180,7 +185,7 @@ class JobEventSubscriber
             return new ExecutionMail();
         }
 
-        $this->mailListeners->close($mail);
+        $this->mailListeners->close($mail, $ranToCompletion);
 
         return $mail;
     }

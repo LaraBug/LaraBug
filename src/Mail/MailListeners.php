@@ -92,12 +92,58 @@ class MailListeners
     /**
      * End an execution: its unfinished sends become failures on it, and the
      * mail sent from here on goes to whatever encloses it.
+     *
+     * A job the worker saw through to the end says so, because that is the
+     * one place an unfinished send is known not to have thrown. See
+     * forgetCalledOffMail().
      */
-    public function close(ExecutionMail $execution): void
+    public function close(ExecutionMail $execution, bool $ranToCompletion = false): void
     {
+        if ($ranToCompletion) {
+            $this->forgetCalledOffMail($execution);
+        }
+
         $this->flushUnfinishedMail($execution);
 
         unset($this->executions[spl_object_id($execution)]);
+    }
+
+    /**
+     * Take back the sends of a queued mailable or notification that were
+     * called off rather than failed, once the job delivering them has
+     * completed.
+     *
+     * A send can end without a sent event and without an exception: a
+     * `MessageSending` listener returned false (a staging guard, an
+     * unsubscribed recipient), or the transport returned nothing for an
+     * address it will not mail (a suppression list). Laravel fires no event
+     * for either, so both leave the same standing mark a refused connection
+     * does, and both used to be recorded as failed: a mailer that skipped a
+     * tenth of its recipients on purpose read as a mailer failing a tenth of
+     * the time.
+     *
+     * The job is what tells them apart. Inside the job Laravel wraps a queued
+     * mailable or notification in, nothing stands between the mailer and the
+     * worker: a send that throws fails the job or releases it. So when that
+     * job ran to completion with a send still unfinished, the send did not
+     * throw. Nothing was attempted and nothing failed, and no entry is
+     * recorded for it at all.
+     *
+     * Only there. Anywhere else the application's own code is between the
+     * send and the end of the execution, and it may have caught the exception
+     * and carried on. An unfinished send in a request, a command or a job of
+     * the application's own stays a failure, because a failure caught and
+     * logged is the one nobody else reports.
+     */
+    protected function forgetCalledOffMail(ExecutionMail $execution): void
+    {
+        $this->guard(function () use ($execution) {
+            foreach ($this->mailStartedAt as $key => $mark) {
+                if ($mark['owner'] === $execution && $mark['queued'] === 1) {
+                    unset($this->mailStartedAt[$key]);
+                }
+            }
+        });
     }
 
     public function onMailSending(object $event): void

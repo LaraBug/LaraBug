@@ -25,6 +25,8 @@ use LaraBug\Tests\Mocks\LaraBugClient;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Mail\SendQueuedMailable;
 use Illuminate\Support\Facades\Artisan;
+use Workbench\App\SuppressingTransport;
+use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Support\Facades\Notification;
 use Workbench\App\Notifications\OrderShipped;
 use Illuminate\Notifications\AnonymousNotifiable;
@@ -51,6 +53,7 @@ class MailMonitoringTest extends TestCase
         $app['config']->set('mail.default', 'array');
         $app['config']->set('mail.mailers.failing', ['transport' => 'failing']);
         $app['config']->set('mail.mailers.cloning', ['transport' => 'cloning']);
+        $app['config']->set('mail.mailers.suppressing', ['transport' => 'suppressing']);
 
         // The provider's own listeners would send to a LaraBug that is not
         // there; each test wires its own, recording ones instead.
@@ -64,6 +67,7 @@ class MailMonitoringTest extends TestCase
         parent::setUp();
 
         Mail::extend('failing', fn () => new FailingTransport());
+        Mail::extend('suppressing', fn () => new SuppressingTransport());
 
         // Every real transport (SMTP, Postmark, Mailgun, SES) extends Symfony's
         // AbstractTransport, which sends a clone of the message: the sent
@@ -260,6 +264,100 @@ class MailMonitoringTest extends TestCase
         $this->assertCount(1, $sent);
         $this->assertSame(0, $failed[0]['to_count']);
         $this->assertSame(1, $sent[0]['to_count']);
+    }
+
+    #[Test]
+    public function a_queued_mailable_its_transport_declined_to_send_is_not_recorded_as_failed()
+    {
+        $this->work(new SendQueuedMailable((new InvoiceMail())->to('alice@example.com')->mailer('suppressing')));
+
+        $record = $this->jobRecord();
+
+        // Nothing threw, so the job completed: the send was called off, and a
+        // message nobody tried to deliver is neither sent nor failed.
+        $this->assertSame('completed', $record['status']);
+        $this->assertSame(0, $record['mail_sent']);
+        $this->assertSame([], $record['mail']);
+    }
+
+    #[Test]
+    public function a_queued_notification_its_transport_declined_to_send_is_not_recorded_as_failed()
+    {
+        config(['mail.default' => 'suppressing']);
+
+        $notifiable = (new AnonymousNotifiable())->route('mail', 'bob@example.org');
+
+        $this->work(new SendQueuedNotifications($notifiable, new QueuedOrderShipped(), ['mail']));
+
+        $record = $this->jobRecord();
+
+        $this->assertSame('completed', $record['status']);
+        $this->assertSame(0, $record['mail_sent']);
+        $this->assertSame([], $record['mail']);
+    }
+
+    #[Test]
+    public function a_queued_mailable_a_listener_called_off_is_not_recorded_as_failed()
+    {
+        // After the package's own listener, the way an application's is.
+        $this->app['events']->listen(MessageSending::class, fn () => false);
+
+        $this->work(new SendQueuedMailable((new InvoiceMail())->to('alice@example.com')));
+
+        $record = $this->jobRecord();
+
+        $this->assertSame('completed', $record['status']);
+        $this->assertSame(0, $record['mail_sent']);
+        $this->assertSame([], $record['mail']);
+    }
+
+    #[Test]
+    public function a_queued_mailable_whose_send_throws_is_still_recorded_as_failed()
+    {
+        $this->work(new SendQueuedMailable((new InvoiceMail())->to('alice@example.com')->mailer('failing')));
+
+        $record = $this->jobRecord();
+
+        $this->assertSame('failed', $record['status']);
+        $this->assertSame(1, $record['mail_sent']);
+        $this->assertSame(1, $record['mail'][0]['failed']);
+        $this->assertSame(1, $record['mail'][0]['queued']);
+    }
+
+    #[Test]
+    public function a_called_off_send_leaves_the_mail_that_did_go_out_on_the_same_job()
+    {
+        $notifiable = (new AnonymousNotifiable())->route('mail', 'bob@example.org');
+
+        // The first message goes out; every one after it is called off.
+        $sent = 0;
+        $this->app['events']->listen(MessageSending::class, function () use (&$sent) {
+            return ++$sent === 1 ? null : false;
+        });
+
+        $this->work(new SendQueuedNotifications([$notifiable, $notifiable], new QueuedOrderShipped(), ['mail']));
+
+        $record = $this->jobRecord();
+
+        $this->assertSame(1, $record['mail_sent']);
+        $this->assertCount(1, $record['mail']);
+        $this->assertSame(0, $record['mail'][0]['failed']);
+    }
+
+    #[Test]
+    public function an_unfinished_send_in_a_job_of_the_applications_own_stays_failed_though_the_job_completed()
+    {
+        // The job's own code is between the send and the worker here, and it
+        // may have caught what the transport threw: without an exception to
+        // go by, an unfinished send is still the failure nobody else reports.
+        $this->work(new SendInvoice(mailer: 'suppressing'));
+
+        $record = $this->jobRecord();
+
+        $this->assertSame('completed', $record['status']);
+        $this->assertSame(1, $record['mail_sent']);
+        $this->assertSame(1, $record['mail'][0]['failed']);
+        $this->assertSame(0, $record['mail'][0]['queued']);
     }
 
     #[Test]
