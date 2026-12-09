@@ -2,7 +2,7 @@
 
 All notable changes to `larabug` will be documented in this file
 
-## Unreleased
+## 4.2.1 - 2026-12-09
 
 - A queued mailable or notification whose send was called off is no longer reported as failed. A send can end without going out and without an exception: a `MessageSending` listener returned false (a staging guard, an unsubscribed recipient), or the transport returned nothing for an address it will not mail (a suppression list). Laravel fires no event for either, so both looked like a refused connection, and an application that skips a tenth of its recipients on purpose showed a mailer failing a tenth of the time. When the job Laravel wraps a queued mailable or notification in runs to completion with a send unfinished, the send did not throw (a throw would have failed or released the job), and no mail entry is recorded for it. A send that throws is reported as failed, as before. So is an unfinished send in a request, a command or a job of the application's own, where the application may have caught the exception itself.
 
