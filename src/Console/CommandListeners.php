@@ -21,9 +21,43 @@ class CommandListeners
     /** @var array<int, array<string, mixed>> The commands in flight. */
     protected array $stack = [];
 
+    /**
+     * Commands whose queries, cache calls and outgoing calls are never
+     * recorded, whether or not the command itself is reported.
+     *
+     * A worker, a scheduler and a server run until they are stopped, so there
+     * is no end of the run to send anything at, and what happens inside one is
+     * a job, a task or a request with a record of its own. Most of these are
+     * in commands.ignore as well. They are named here too because a published
+     * config replaces that list as a whole, and one from before a name was
+     * added, or one that took a worker out to see its restarts, must not turn
+     * a worker into a run.
+     *
+     * @var array<int, string>
+     */
+    protected array $neverARun = [
+        'queue:work',
+        'queue:listen',
+        'horizon',
+        'horizon:*',
+        'schedule:run',
+        'schedule:finish',
+        'schedule:work',
+        'octane:*',
+        'reverb:*',
+        'pulse:*',
+        'vapor:work',
+        'nightwatch:agent',
+        'serve',
+        'pail',
+        'tinker',
+        'larabug:*',
+    ];
+
     public function __construct(
         protected readonly CommandBuffer $buffer,
         protected readonly MailListeners $mailListeners = new MailListeners(),
+        protected readonly RunListeners $runListeners = new RunListeners(),
     ) {
     }
 
@@ -43,11 +77,20 @@ class CommandListeners
             // would hand it to whatever command or request runs this one.
             $mail = $this->mailListeners->open();
 
+            // What an ignored command does is not ours to keep either, and
+            // must not land on the command or the task that called it.
+            if ($command === '' || $this->ignored($command)) {
+                $this->stack[] = ['tracked' => false, 'mail' => $mail, 'run' => $this->runListeners->openWithoutRecording()];
+
+                return;
+            }
+
             // A command the scheduler runs in-process belongs to the schedule,
             // not to commands; an untracked frame keeps the finish handler's
-            // stack balanced without recording it twice.
-            if ($command === '' || $this->ignored($command) || ScheduledTaskListeners::$inFlight > 0) {
-                $this->stack[] = ['tracked' => false, 'mail' => $mail];
+            // stack balanced without recording it twice. It opens no run, so
+            // what it does stays with the task that is running it.
+            if (ScheduledTaskListeners::$inFlight > 0) {
+                $this->stack[] = ['tracked' => false, 'mail' => $mail, 'run' => null];
 
                 return;
             }
@@ -59,6 +102,9 @@ class CommandListeners
             $this->stack[] = [
                 'tracked' => true,
                 'mail' => $mail,
+                'run' => $this->neverARun($command)
+                    ? $this->runListeners->openWithoutRecording()
+                    : $this->runListeners->open(),
                 'command' => $command,
                 'trace_id' => TraceContext::id(),
                 'parent_trace_id' => TraceContext::parentId() ?? '',
@@ -78,6 +124,10 @@ class CommandListeners
             $frame = array_pop($this->stack);
 
             $this->mailListeners->close($frame['mail']);
+
+            if ($frame['run'] !== null) {
+                $this->runListeners->close($frame['run']);
+            }
 
             if (! $frame['tracked']) {
                 return;
@@ -99,6 +149,11 @@ class CommandListeners
                 // a queue worker's above all, carries its own.
                 ...$frame['mail']->toArray(),
 
+                // The queries, cache calls and outgoing calls it made, with
+                // how many of each were left out. Not there at all for a
+                // command that is never a run, or with recording switched off.
+                ...$frame['run']->toArray(),
+
                 'environment' => (string) config('app.env'),
                 'release' => (string) config('larabug.project_version', ''),
                 'host' => (string) gethostname(),
@@ -109,7 +164,20 @@ class CommandListeners
 
     protected function ignored(string $command): bool
     {
-        foreach ((array) config('larabug.commands.ignore', []) as $pattern) {
+        return $this->matches($command, (array) config('larabug.commands.ignore', []));
+    }
+
+    protected function neverARun(string $command): bool
+    {
+        return $this->matches($command, $this->neverARun);
+    }
+
+    /**
+     * @param  array<int, string>  $patterns
+     */
+    protected function matches(string $command, array $patterns): bool
+    {
+        foreach ($patterns as $pattern) {
             if (fnmatch($pattern, $command)) {
                 return true;
             }

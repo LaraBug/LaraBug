@@ -317,19 +317,26 @@ return [
         ],
 
         /*
-        | How many statements are kept per request
+        | How many statements are kept per request, and per command or
+        | scheduled task: this caps all three
         | The query counter keeps counting past this: a request running ten
         | thousand queries is worth knowing about, and what makes it worth
         | knowing about is the number rather than the ten thousandth statement
+        | A request keeps its first ones. A command or scheduled task keeps its
+        | slowest and two of every statement that repeats, and says how many
+        | it left out. Set to 0 to keep none
         | Default: 100
         */
         'max_queries' => env('LB_REQUEST_MAX_QUERIES', 100),
 
         /*
-        | How many outbound HTTP calls are kept per request
+        | How many outbound HTTP calls are kept per request, and per command or
+        | scheduled task
         | The outgoing counter keeps counting past this, the same as queries: a
         | request that fans out to a hundred services is worth knowing about, and
         | the number is what says so
+        | Chosen the way queries are on a command or scheduled task, with a
+        | call that got no response kept before any that did
         | Default: 50
         */
         'max_outgoing' => env('LB_REQUEST_MAX_OUTGOING', 50),
@@ -354,10 +361,13 @@ return [
         'max_notifications' => env('LB_REQUEST_MAX_NOTIFICATIONS', 50),
 
         /*
-        | How many cache operations are kept per request
+        | How many cache operations are kept per request, and per command or
+        | scheduled task
         | The hit and miss counters keep counting past this on their own; a
         | request that touches the cache a thousand times is common, and the
         | first hundred operations are enough to read its shape
+        | A command or scheduled task keeps its first ones too, and says how
+        | many it left out
         | Default: 100
         */
         'max_cache_events' => env('LB_REQUEST_MAX_CACHE_EVENTS', 100),
@@ -592,8 +602,9 @@ return [
     |--------------------------------------------------------------------------
     |
     | Records the artisan commands this application runs: how long each took, the
-    | code it exited with, and the arguments it was given. A separate execution
-    | context from a request, so it has its own switch.
+    | code it exited with, the arguments it was given, and the queries, cache
+    | calls and outgoing HTTP calls it made. A separate execution context from
+    | a request, so it has its own switch.
     |
     | On, and kept whole rather than sampled: commands run at nothing like
     | request volume, and the one that failed at 3am is the one worth having.
@@ -608,10 +619,35 @@ return [
         'track_commands' => env('LB_TRACK_COMMANDS', true),
 
         /*
+        | Whether a command and a scheduled task carry the queries, cache calls
+        | and outgoing HTTP calls they made, the way a request does
+        | Set LB_TRACK_RUN_QUERIES=false to keep the runs and drop these
+        | They ride on the run's own report, so this sends nothing extra, and
+        | every recorded run carries them: a run is not sampled, and a nightly
+        | import sampled at a tenth would show its queries one night in ten
+        | What bounds them is the caps under requests above (max_queries,
+        | max_cache_events, max_outgoing), which hold per run as they do per
+        | request: at the defaults a run carries at most 100 statements, 100
+        | cache operations and 50 outgoing calls, however long it ran, with a
+        | count of what was left out of each
+        | Workers, schedulers and servers are never a run, whatever the ignore
+        | list below says (queue:work, queue:listen, horizon, schedule:run,
+        | schedule:work, octane, reverb, pulse and the like): they do not end,
+        | and what runs inside them is a job, a task or a request of its own.
+        | A long running command of your own belongs in the ignore list
+        | Only in a console process. A command called from a request leaves
+        | its queries on the request, where they already are
+        | Default: true
+        */
+        'track_run_queries' => env('LB_TRACK_RUN_QUERIES', true),
+
+        /*
         | Commands never recorded, matched with fnmatch against the command name
         | The workers and schedulers that run forever or every minute would drown
         | the real commands, and this package's own commands would report on
         | themselves
+        | Nothing an ignored command does is recorded either, and it does not
+        | land on a command or scheduled task that called it
         */
         'ignore' => [
             'schedule:run',
@@ -652,10 +688,15 @@ return [
     |--------------------------------------------------------------------------
     |
     | Records the scheduled tasks this application runs: whether each ran, failed
-    | or was skipped, how long it took, and the cron it runs on. Its own context,
-    | told apart from a standalone command run: a scheduled command emits command
-    | events too, and the command listener bows out while a task is in flight so
-    | the run is counted once, against the schedule.
+    | or was skipped, how long it took, the cron it runs on, and the queries,
+    | cache calls and outgoing HTTP calls it made in the scheduler's own process
+    | (commands.track_run_queries). A task the scheduler starts as a process of
+    | its own, every command() and exec(), does its work there and carries them
+    | on that command's record instead.
+    |
+    | Its own context, told apart from a standalone command run: a scheduled
+    | command emits command events too, and the command listener bows out while
+    | a task is in flight so the run is counted once, against the schedule.
     |
     | On. Kept whole, the same as commands.
     |

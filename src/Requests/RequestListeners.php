@@ -135,7 +135,7 @@ class RequestListeners
     }
 
     /**
-     * The key is templated to its shape; the ttl is only meaningful on a write.
+     * @see CacheEntry for the shape of what is kept.
      */
     private function recordCacheEvent(string $op, object $event): void
     {
@@ -151,28 +151,7 @@ class RequestListeners
             return;
         }
 
-        $this->monitor->recordCacheEvent([
-            'op' => $op,
-            'key_prefix' => $this->cacheKey((string) ($event->key ?? '')),
-            'store' => (string) ($event->storeName ?? ''),
-            'ttl' => $op === 'write' ? (int) ($event->seconds ?? 0) : 0,
-        ]);
-    }
-
-    /**
-     * The key as its shape rather than its instance.
-     *
-     * This used to keep the part up to the first colon, which lost the shape of
-     * every key it did collapse (`user:8213:profile` became `user`) and
-     * collapsed nothing at all in a key with no colon — which is exactly what a
-     * session id, a rate limiter key and a scheduled task key are. Those went
-     * to the rollup one row per value.
-     *
-     * @see CacheKeyTemplate for what collapses and why it holds no regex.
-     */
-    private function cacheKey(string $key): string
-    {
-        return CacheKeyTemplate::template($key);
+        $this->monitor->recordCacheEvent(CacheEntry::from($op, $event));
     }
 
     public function onJobQueued(object $event): void
@@ -238,102 +217,16 @@ class RequestListeners
     public function onOutgoingRequest(object $event): void
     {
         $this->guard(function () use ($event) {
-            $request = $event->request ?? null;
+            $call = OutgoingEntry::from($event);
 
-            if ($request === null) {
+            if ($call === null) {
                 return;
             }
 
-            // ConnectionFailed carries no response: the call never completed.
-            $response = $event->response ?? null;
-            $failed = $response === null;
-
-            $url = (string) $request->url();
-
             // recordOutgoing carries the counter, so a request that fans out
             // past the cap is still counted while only the first calls are kept.
-            $this->monitor->recordOutgoing([
-                'method' => (string) $request->method(),
-                'host' => (string) parse_url($url, PHP_URL_HOST),
-                'url' => $this->strippedUrl($url),
-                'status_code' => $response ? (int) $response->status() : 0,
-                'duration_ms' => $this->outgoingDuration($response),
-                'failed' => $failed ? 1 : 0,
-                'error' => $this->outgoingError($event, $failed),
-            ]);
+            $this->monitor->recordOutgoing($call);
         });
-    }
-
-    /**
-     * The url with its query values stripped, the names kept, the same stance
-     * the request path takes. Rebuilt rather than regexed so a value carrying
-     * an & or = of its own cannot smuggle itself back in.
-     *
-     * The path is templated the way a cache key is: `/v1/customers/cus_4821`
-     * and `/v1/customers/cus_93` are one call site, not two. The house rule is
-     * already this everywhere else — routes become `/api/users/{id}`, queries
-     * become fingerprints — and an id in a path is the same instance-shaped
-     * value in a different position.
-     */
-    private function strippedUrl(string $url): string
-    {
-        $parts = parse_url($url);
-
-        if ($parts === false) {
-            return '';
-        }
-
-        $rebuilt = (isset($parts['scheme']) ? $parts['scheme'].'://' : '')
-            .($parts['host'] ?? '')
-            .(isset($parts['port']) ? ':'.$parts['port'] : '')
-            .CacheKeyTemplate::template($parts['path'] ?? '');
-
-        if (! isset($parts['query']) || $parts['query'] === '') {
-            return $rebuilt;
-        }
-
-        parse_str($parts['query'], $params);
-
-        $names = implode('&', array_map(fn ($key) => $key.'=', array_keys($params)));
-
-        return $names === '' ? $rebuilt : $rebuilt.'?'.$names;
-    }
-
-    /**
-     * The round trip in milliseconds, off Guzzle's transfer stats which the
-     * Http client hangs on the response. Zero when the call never got one.
-     */
-    private function outgoingDuration(?object $response): float
-    {
-        if ($response === null) {
-            return 0.0;
-        }
-
-        $stats = $response->transferStats ?? null;
-
-        if ($stats === null || ! method_exists($stats, 'getTransferTime') || $stats->getTransferTime() === null) {
-            return 0.0;
-        }
-
-        return round($stats->getTransferTime() * 1000, 3);
-    }
-
-    /**
-     * A short reason a call failed, for the ones that never got a response.
-     * ConnectionFailed grew an exception in later Laravel; older versions carry
-     * only the request, so a generic marker is the most that can be said.
-     */
-    private function outgoingError(object $event, bool $failed): string
-    {
-        if (! $failed) {
-            return '';
-        }
-
-        if (isset($event->exception) && $event->exception instanceof Throwable) {
-            return mb_substr($event->exception->getMessage(), 0, 255);
-        }
-
-        return 'Connection failed';
     }
 
     public function onMessageLogged(object $event): void
