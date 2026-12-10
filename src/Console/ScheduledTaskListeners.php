@@ -30,8 +30,23 @@ class ScheduledTaskListeners
     /** @var array<int, float> Start marks, keyed by task object id. */
     protected array $startedAt = [];
 
-    public function __construct(protected readonly ScheduledTaskBuffer $buffer)
-    {
+    /**
+     * What the tasks in flight are doing, keyed by task object id.
+     *
+     * Only what happens in the scheduler's own process: a closure, an
+     * invokable, a job dispatched on the sync connection, a command called
+     * from one of those. A task the scheduler starts as a process of its own,
+     * which is every `command()` and `exec()`, does its work over there, where
+     * it is a command and reports as one.
+     *
+     * @var array<int, RunChildren>
+     */
+    protected array $runs = [];
+
+    public function __construct(
+        protected readonly ScheduledTaskBuffer $buffer,
+        protected readonly RunListeners $runListeners = new RunListeners(),
+    ) {
     }
 
     public function subscribe(Dispatcher $events): void
@@ -54,9 +69,21 @@ class ScheduledTaskListeners
 
             $task = $event->task ?? null;
 
-            if (is_object($task)) {
-                $this->startedAt[spl_object_id($task)] = microtime(true);
+            if (! is_object($task)) {
+                return;
             }
+
+            $this->startedAt[spl_object_id($task)] = microtime(true);
+
+            // A start with no finish before it would leave its run open for
+            // the rest of the process.
+            $this->closeRun($task);
+
+            // The package's own task is never reported, so what it does is
+            // not kept, nor left for whatever run encloses the scheduler.
+            $this->runs[spl_object_id($task)] = $this->isOwnTask($task)
+                ? $this->runListeners->openWithoutRecording()
+                : $this->runListeners->open();
         });
     }
 
@@ -93,12 +120,51 @@ class ScheduledTaskListeners
             $task = $event->task ?? null;
             $duration = $this->duration($task, $event);
 
+            // Closed whether or not the task is reported, and before the
+            // record is built: a run left open would take what the next task
+            // does.
+            $children = $this->closeRun($task);
+
             if ($this->isOwnTask($task)) {
                 return;
             }
 
-            $this->buffer->add($this->toRecord($task, $status, $duration));
+            $this->buffer->add([
+                ...$this->toRecord($task, $status, $duration),
+
+                // The queries, cache calls and outgoing calls it made in this
+                // process, with how many of each were left out. A task that
+                // failed carries what it got to. Not there for a task whose
+                // start was never seen here, a background task finishing in
+                // `schedule:finish` among them.
+                ...$children,
+            ]);
         });
+    }
+
+    /**
+     * End the run a task opened, and hand over what it recorded. Empty when
+     * the task has none open.
+     *
+     * @return array<string, mixed>
+     */
+    protected function closeRun(mixed $task): array
+    {
+        if (! is_object($task)) {
+            return [];
+        }
+
+        $run = $this->runs[spl_object_id($task)] ?? null;
+
+        if ($run === null) {
+            return [];
+        }
+
+        unset($this->runs[spl_object_id($task)]);
+
+        $this->runListeners->close($run);
+
+        return $run->toArray();
     }
 
     /**

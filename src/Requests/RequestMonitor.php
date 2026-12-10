@@ -181,12 +181,9 @@ class RequestMonitor implements RecordsMail
     }
 
     /**
-     * The statement is kept with its placeholders and the bindings are dropped
-     * here rather than filtered later: a value in a WHERE clause is customer
-     * data, and the safest place to not send it is the place it would
-     * otherwise be collected.
-     *
      * Returns where the statement was kept, or null once the cap is reached.
+     *
+     * @see QueryEntry for the shape of what is kept.
      */
     public function recordQuery(string $sql, string $connection, float $durationMs): ?int
     {
@@ -199,13 +196,8 @@ class RequestMonitor implements RecordsMail
             return null;
         }
 
-        $normalised = QueryNormaliser::normalise($sql);
-
         $this->queries[] = [
-            'sql' => $normalised,
-            'hash' => QueryNormaliser::hash($connection, $normalised),
-            'connection' => $connection,
-            'duration_ms' => round($durationMs, 3),
+            ...QueryEntry::from($sql, $connection, $durationMs),
             'start_ms' => $this->startedAtMs($durationMs),
         ];
 

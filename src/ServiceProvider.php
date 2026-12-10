@@ -18,6 +18,7 @@ use LaraBug\Mail\MailListeners;
 use Illuminate\Cache\Repository;
 use LaraBug\Commands\ScanCommand;
 use LaraBug\Commands\TestCommand;
+use LaraBug\Console\RunListeners;
 use LaraBug\Queue\DispatchMacros;
 use LaraBug\Commands\FlushCommand;
 use LaraBug\Console\CommandBuffer;
@@ -218,6 +219,13 @@ class ServiceProvider extends BaseServiceProvider
             $this->app['events']->subscribe(ScheduledTaskListeners::class);
         }
 
+        // The queries, cache calls and outgoing calls of a command or a
+        // scheduled task, recorded against the run that made them. Once,
+        // whichever of the two is on.
+        if ($this->recordsRunChildren()) {
+            $this->app['events']->subscribe(RunListeners::class);
+        }
+
         if (config('larabug.cve.enabled', false)) {
             $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
 
@@ -255,6 +263,26 @@ class ServiceProvider extends BaseServiceProvider
     protected function tracksRequests(): bool
     {
         return config('larabug.requests.track_requests', true) && ! $this->app->runningInConsole();
+    }
+
+    /**
+     * Whether a command or a scheduled task carries the queries, cache calls
+     * and outgoing calls it made. Only in a console process: in a request the
+     * request record already carries all three, so a command a controller
+     * calls adds nothing to them, and a web worker never listens for them a
+     * second time.
+     */
+    protected function recordsRunChildren(): bool
+    {
+        if (! $this->app->runningInConsole()) {
+            return false;
+        }
+
+        if (! config('larabug.commands.track_run_queries', true)) {
+            return false;
+        }
+
+        return config('larabug.commands.track_commands', true) || config('larabug.schedule.track_scheduled_tasks', true);
     }
 
     /**
@@ -662,6 +690,10 @@ class ServiceProvider extends BaseServiceProvider
         $this->app->singleton(MailListeners::class, fn ($app) => new MailListeners(
             $this->tracksRequests() ? $app->make(RequestMonitor::class) : null
         ));
+
+        // One per process, shared by the command and scheduled task listeners
+        // that open runs on it, so the innermost run is the one that records.
+        $this->app->singleton(RunListeners::class, fn () => new RunListeners($this->recordsRunChildren()));
 
         // Scoped rather than singleton: under Octane a worker serves one
         // request after another in the same process, and a component addressed

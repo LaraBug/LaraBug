@@ -57,6 +57,7 @@ Read the config file before changing behaviour. Every key documents what it does
 | HTTP requests | on, sampled at a tenth | `LB_TRACK_REQUESTS`, `LB_REQUEST_SAMPLE_RATE` |
 | Artisan commands | on | `LB_TRACK_COMMANDS` |
 | Scheduled tasks | on | `LB_TRACK_SCHEDULED_TASKS` |
+| Queries, cache calls and outgoing HTTP calls of a command or scheduled task | on | `LB_TRACK_RUN_QUERIES` |
 | Query plans for slow SELECTs | off | `LB_QUERY_EXPLAIN` |
 | Retry buffer for 5xx and unreachable server | on | `LB_RETRY_BUFFER_ENABLED`, flushed by `larabug:flush` on `schedule:run` |
 
