@@ -2,7 +2,7 @@
 
 All notable changes to `larabug` will be documented in this file
 
-## Unreleased
+## 4.3.0 - 2026-12-10
 
 - A command and a scheduled task now carry the queries, cache calls and outgoing HTTP calls they made, the way a request does. Their records gain `queries`, `cache` and `outgoing_requests`, each a list of the same entries a request sends, with `start_ms` counted from the start of the run, and beside each list a count of what was left out of it: `queries_dropped`, `cache_dropped` and `outgoing_requests_dropped`. They ride on the record the run already sends, so nothing extra is sent. On by default for every recorded run, which is not sampled: switch it off with `LB_TRACK_RUN_QUERIES=false`.
 - A run can last hours, so what it keeps is capped per run by the settings that cap a request (`LB_REQUEST_MAX_QUERIES`, `LB_REQUEST_MAX_CACHE_EVENTS` and `LB_REQUEST_MAX_OUTGOING`, 100, 100 and 50 by default), and memory stays at those caps however much the run does. Up to the cap every entry is kept in order. Past it, queries and outgoing calls keep the slowest ones and two of every statement or call that repeats, with an outgoing call that got no response kept before any that did. Cache operations keep the first ones, since templating the key of every operation past the cap would cost the run more than the list is worth. A statement inside `DB::pretend()` never ran and is not recorded, so `migrate --pretend` carries no queries.
