@@ -152,6 +152,22 @@ class RunChildrenFromArtisanTest extends TestCase
     }
 
     #[Test]
+    public function a_statement_that_was_only_pretended_is_not_recorded()
+    {
+        Artisan::command('app:import', function () {
+            DB::pretend(fn () => DB::select('select 1 as pretended'));
+            DB::select('select 2 as ran');
+        });
+
+        Artisan::call('app:import');
+
+        $record = $this->commandRecords()[0];
+
+        $this->assertSame(['select 2 as ran'], array_column($record['queries'], 'sql'));
+        $this->assertSame(0, $record['queries_dropped']);
+    }
+
+    #[Test]
     public function a_command_past_the_cap_says_how_many_queries_it_left_out()
     {
         config(['larabug.requests.max_queries' => 5]);

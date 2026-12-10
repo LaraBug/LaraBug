@@ -107,11 +107,19 @@ class RunListeners
             return;
         }
 
-        $this->guard(fn () => $run->recordQuery(
-            (string) $event->sql,
-            (string) $event->connectionName,
-            (float) $event->time,
-        ));
+        $this->guard(function () use ($run, $event) {
+            // Inside DB::pretend() nothing ran: `migrate --pretend` would
+            // otherwise read as a run of statements that took no time at all.
+            if (($event->connection ?? null)?->pretending()) {
+                return;
+            }
+
+            $run->recordQuery(
+                (string) $event->sql,
+                (string) $event->connectionName,
+                (float) $event->time,
+            );
+        });
     }
 
     public function onCacheHit(object $event): void
