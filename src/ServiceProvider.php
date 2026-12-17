@@ -48,6 +48,7 @@ use Illuminate\Queue\Events\WorkerStopping;
 use LaraBug\Console\ScheduledTaskListeners;
 use LaraBug\Http\Middleware\CaptureRequest;
 use Illuminate\View\Compilers\BladeCompiler;
+use LaraBug\Support\ResetsBetweenExecutions;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Foundation\CachesRoutes;
@@ -195,6 +196,8 @@ class ServiceProvider extends BaseServiceProvider
                 $this->app[LogBuffer::class]->flush();
             }
         });
+
+        $this->app['events']->subscribe(ResetsBetweenExecutions::class);
 
         $this->registerRequestListeners();
 
