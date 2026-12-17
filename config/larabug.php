@@ -963,26 +963,29 @@ return [
         'npm' => env('LB_CVE_NPM', true),
 
         /*
-        | How scans get triggered. Only by the scheduled `larabug:scan`, which
-        | needs schedule:run. Run `php artisan larabug:scan` in your deploy to
-        | have a new lockfile scanned straight away.
-        |
-        | Deprecated: the request trigger ('request' and 'both') had to remember
-        | between requests when it last sent the lockfiles, and LaraBug keeps
-        | nothing in your application anymore. Both values are accepted and
-        | mean 'schedule'.
-        | Default: schedule
+        | How scans get triggered:
+        |   'request'  after every composer install or update (package:discover
+        |              runs then), and whenever the LaraBug server asks for the
+        |              lockfiles in an answer, which it does once it has had none
+        |              for a day. Sent after the response, never during it, and
+        |              nothing is kept in your application. No scheduler needed.
+        |   'schedule' only the scheduled `larabug:scan`, which needs
+        |              schedule:run.
+        |   'both'     the two together.
+        | Default: both
         */
-        'trigger' => env('LB_CVE_TRIGGER', 'schedule'),
+        'trigger' => env('LB_CVE_TRIGGER', 'both'),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Runs on every server.
+        | cron expression. Only used when trigger is 'schedule' or 'both'. Runs
+        | on every server.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 
         /*
-        | Deprecated with the request trigger: accepted and ignored.
+        | Deprecated: the server decides when it wants the lockfiles again.
+        | Accepted and ignored.
         */
         'request_throttle_hours' => env('LB_CVE_REQUEST_THROTTLE_HOURS', 24),
 

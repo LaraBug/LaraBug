@@ -6,6 +6,7 @@ use Closure;
 use LaraBug\LaraBug;
 use LaraBug\Http\Client;
 use LaraBug\ServiceProvider;
+use LaraBug\Cve\LockfileScan;
 use LaraBug\Http\Compression;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Support\LimitBackoff;
@@ -41,6 +42,7 @@ class TestCase extends \Orchestra\Testbench\TestCase
         Compression::reset();
         LaraBug::forgetSleepingExceptions();
         QueryExplainer::forgetClaims();
+        LockfileScan::reset();
     }
 
     protected function tearDown(): void

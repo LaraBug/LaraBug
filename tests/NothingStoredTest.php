@@ -157,6 +157,37 @@ class NothingStoredTest extends TestCase
     }
 
     #[Test]
+    public function the_cve_request_trigger_stores_nothing()
+    {
+        $lockfile = sys_get_temp_dir().'/larabug-nothing-stored-'.bin2hex(random_bytes(6)).'.lock';
+        file_put_contents($lockfile, json_encode(['packages' => [['name' => 'laravel/framework', 'version' => 'v12.0.1']]]));
+        $this->beforeApplicationDestroyed(fn () => @unlink($lockfile));
+
+        config([
+            'larabug.cve.enabled' => true,
+            'larabug.cve.trigger' => 'both',
+            'larabug.cve.npm' => false,
+            'larabug.cve.lock_path' => $lockfile,
+        ]);
+
+        $client = $this->client([
+            new Response(202, [], '{"queued":true}'),
+            new Response(200, ['X-LaraBug-Lockfile-Wanted' => 'composer,npm'], '{}'),
+            new Response(200, ['X-LaraBug-Lockfile-Wanted' => 'composer'], '{}'),
+        ]);
+
+        $this->app->instance(Client::class, $client);
+
+        $this->app['events']->dispatch(new CommandFinished('package:discover', new ArrayInput([]), new NullOutput(), 0));
+
+        $client->reportCommands([['command' => 'inspire']]);
+        $client->reportCommands([['command' => 'inspire']]);
+
+        $this->assertCount(3, $this->sent, 'The install sent composer.lock, so the answers asking again in this process send nothing more');
+        $this->assertNothingStored();
+    }
+
+    #[Test]
     public function the_source_never_writes_a_file_or_to_the_cache()
     {
         $writes = '/file_put_contents|fopen\(|fwrite|tempnam|tmpfile|sys_get_temp_dir|mkdir\(|touch\(|rename\(|copy\(|gzopen|SplFileObject|Storage::|Cache::|cache\(\)|RateLimiter|->lock\(|->onOneServer\(|->withoutOverlapping\(|->store\(|\[\'cache\'\]/';

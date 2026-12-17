@@ -461,22 +461,37 @@ class LaraBug
         return in_array($exceptionClass, config('larabug.except'));
     }
 
+    /**
+     * Never throws: it runs inside the capture, where an exception of its own
+     * would take the report with it. It used to read the application's cache,
+     * which could be down. It is memory now, and data without the expected
+     * keys only makes a key of empty parts.
+     */
     public function isSleepingException(array $data): bool
     {
-        $sleep = (int) config('larabug.sleep', 0);
+        try {
+            $sleep = (int) config('larabug.sleep', 0);
 
-        if ($sleep <= 0) {
+            if ($sleep <= 0) {
+                return false;
+            }
+
+            $key = $this->createExceptionString($data);
+
+            return (self::$sleepingUntil[$key] ?? 0) > Carbon::now()->getTimestamp();
+        } catch (Throwable) {
             return false;
         }
-
-        $key = $this->createExceptionString($data);
-
-        return (self::$sleepingUntil[$key] ?? 0) > Carbon::now()->getTimestamp();
     }
 
     private function createExceptionString(array $data): string
     {
-        $string = "{$data['host']}_{$data['method']}_{$data['exception']}_{$data['line']}_{$data['file']}_{$data['class']}";
+        $parts = array_map(
+            fn (string $part) => is_scalar($data[$part] ?? null) ? (string) $data[$part] : '',
+            ['host', 'method', 'exception', 'line', 'file', 'class']
+        );
+
+        $string = implode('_', $parts);
 
         // Hashed so the key never exceeds cache key length limits (255 chars for the database driver).
         return 'larabug.'.md5($string);
@@ -544,23 +559,27 @@ class LaraBug
      */
     public function addExceptionToSleep(array $data): bool
     {
-        $sleep = (int) config('larabug.sleep', 0);
+        try {
+            $sleep = (int) config('larabug.sleep', 0);
 
-        if ($sleep <= 0) {
+            if ($sleep <= 0) {
+                return false;
+            }
+
+            $key = $this->createExceptionString($data);
+
+            unset(self::$sleepingUntil[$key]);
+
+            self::$sleepingUntil[$key] = Carbon::now()->getTimestamp() + $sleep;
+
+            if (count(self::$sleepingUntil) > self::$maxSleeping) {
+                array_shift(self::$sleepingUntil);
+            }
+
+            return true;
+        } catch (Throwable) {
             return false;
         }
-
-        $key = $this->createExceptionString($data);
-
-        unset(self::$sleepingUntil[$key]);
-
-        self::$sleepingUntil[$key] = Carbon::now()->getTimestamp() + $sleep;
-
-        if (count(self::$sleepingUntil) > self::$maxSleeping) {
-            array_shift(self::$sleepingUntil);
-        }
-
-        return true;
     }
 
     /**

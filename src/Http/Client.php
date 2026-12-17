@@ -2,8 +2,9 @@
 
 namespace LaraBug\Http;
 
-use Exception;
+use Throwable;
 use Carbon\Carbon;
+use LaraBug\Cve\LockfileScan;
 use GuzzleHttp\ClientInterface;
 use LaraBug\Support\SdkVersion;
 use LaraBug\Requests\Traceparent;
@@ -150,14 +151,38 @@ class Client
             static::pause(static::$unreachablePause);
 
             return null;
-        } catch (Exception) {
-            // Not the network but the payload or the client itself.
+        } catch (Throwable) {
+            // Not the network but the payload or the client itself, an Error
+            // as much as an Exception: nothing here may reach the application.
             return null;
         }
 
         $this->pauseAfter($response, (hrtime(true) - $startedAt) / 1_000_000_000);
 
+        LockfileScan::noteAnswer($response, $this);
+        LockfileScan::afterSend();
+
         return $response;
+    }
+
+    /**
+     * Send the lockfiles for a CVE scan, with the short timeout of telemetry:
+     * this runs after a response, or inside composer install.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function reportLockfiles(array $payload): ?ResponseInterface
+    {
+        return $this->send(['project' => $this->project, 'additional' => [], ...$payload], ['timeout' => 5]);
+    }
+
+    /**
+     * Whether there is a login key and a project key to send with. The server
+     * refuses everything without them.
+     */
+    public function hasCredentials(): bool
+    {
+        return trim($this->login) !== '' && trim($this->project) !== '';
     }
 
     /**

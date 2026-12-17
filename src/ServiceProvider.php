@@ -8,6 +8,7 @@ use SplObjectStorage;
 use LaraBug\Http\Client;
 use LaraBug\Support\Dsn;
 use InvalidArgumentException;
+use LaraBug\Cve\LockfileScan;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Queue\JobMonitor;
 use LaraBug\Requests\Sampler;
@@ -183,13 +184,22 @@ class ServiceProvider extends BaseServiceProvider
             });
         }
 
-        // What earlier versions left in the application, removed after every
-        // composer install or update, which runs package:discover. Nothing is
-        // scheduled for it: the package itself no longer leaves anything.
+        // After every composer install or update, which runs package:discover:
+        // what earlier versions left in the application is removed, and the
+        // lockfiles go to the CVE scan, so a deploy that changes a dependency
+        // is scanned without a scheduler. Neither fails the install.
         if ($this->app->runningInConsole()) {
             $this->app['events']->listen(CommandFinished::class, function (CommandFinished $event) {
-                if ($event->command === 'package:discover') {
-                    Leftovers::prune();
+                if ($event->command !== 'package:discover') {
+                    return;
+                }
+
+                Leftovers::prune();
+
+                try {
+                    LockfileScan::afterInstall($this->app->make(Client::class));
+                } catch (Throwable) {
+                    //
                 }
             });
         }
@@ -220,13 +230,12 @@ class ServiceProvider extends BaseServiceProvider
             $this->app['events']->subscribe(RunListeners::class);
         }
 
-        // The lockfiles are scanned from the scheduler only. The request
-        // trigger needed to remember, between requests, when it last sent
-        // them, and the package keeps nothing in the application, so `request`
-        // and `both` now mean `schedule`. Not onOneServer, whose mutex lives
-        // in the application's cache: the server skips a scan whose lockfile
-        // it already has.
-        if (config('larabug.cve.enabled', false)) {
+        // The scheduler trigger. The request trigger is LockfileScan: after
+        // every composer install or update, and when the server asks for the
+        // lockfiles in an answer. Not onOneServer, whose mutex lives in the
+        // application's cache: the server skips a scan whose lockfile it
+        // already has.
+        if (config('larabug.cve.enabled', false) && in_array(strtolower((string) config('larabug.cve.trigger', 'both')), ['schedule', 'both'], true)) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
                 $this->applyCadence(
                     $schedule->command('larabug:scan'),

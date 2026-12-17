@@ -250,7 +250,7 @@ Scans `composer.lock` and the JavaScript lockfile against LaraBug's database and
 
 The JavaScript lockfile is the first of `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock` in the application's root. `pnpm-lock.yaml` is only read when `symfony/yaml` is installed; do not add it just for this unless you were asked to. `LB_CVE_NPM=false` scans `composer.lock` alone.
 
-`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403, so leaving it on costs one request a day per server. Scans run from the scheduler (`LB_CVE_SCHEDULE`, daily by default), so they need `schedule:run`. Run `php artisan larabug:scan` in a deploy to scan a new lockfile straight away.
+`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403, so leaving it on is close to free. With `LB_CVE_TRIGGER=both` (the default) the lockfiles are sent after every `composer install` or `composer update`, whenever the server asks for them in an answer, and from the scheduled `larabug:scan`. `request` drops the schedule, `schedule` keeps only it. Nothing about it is stored in the application.
 
 ## JavaScript errors
 
