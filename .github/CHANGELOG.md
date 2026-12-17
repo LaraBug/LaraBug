@@ -2,6 +2,15 @@
 
 All notable changes to `larabug` will be documented in this file
 
+## Unreleased
+
+- What the SDK keeps on disk is now cleaned up once it is no longer needed. `php artisan larabug:flush --prune` removes events past the retry buffer's bounds, a retry buffer that was switched off or moved with `LB_RETRY_BUFFER_PATH` (whatever it still held at the old path included), a pause that ran out more than an hour ago, the lock once nothing is waiting, temporary files of writes a stopped process never finished, the `accepts-gzip` file once compression is off or it names another server, the `cve-settled` file once it has run out or the request trigger is off, and the directories once they are empty. The package schedules it daily on every server and runs it after every `composer install` or `composer update`, so what 4.0 to 4.3 left behind goes with the upgrade. `--dry-run` lists what would go without removing it, and `--all` removes everything the SDK keeps on disk, unsent events included. The README lists every file, what it is for and how long it stays.
+- The retry buffer no longer touches files it did not write. It read and trimmed every `*.json` in its directory, so with `LB_RETRY_BUFFER_PATH` pointed at a directory the application also used, a file such as `config.json` counted as an event from 1970 and was deleted on the next write. Only files named the way the buffer names its events are read or removed now.
+- Nothing is kept in the retry buffer without a login key and a project key. Telemetry is sent from every environment, so an application without `LB_KEY` that could not reach the server (a laptop offline, a CI job without a network) wrote up to 5 MB of events to `storage/larabug/retry-buffer` that the server would have refused anyway.
+- A flush also drops events past the age bound and abandoned temporary files while the server still asks to wait, where it used to leave them until the next event was written.
+- `accepts-gzip` and the retry buffer's pause are written to a temporary name and renamed into place, so another process never reads half of either.
+- No version of the SDK has written a compressed payload, or anything else, outside `storage/larabug`: bodies are gzip compressed in memory, and the retry buffer keeps plain JSON. A test now holds it to that.
+
 ## 4.3.0 - 2026-12-10
 
 - A command and a scheduled task now carry the queries, cache calls and outgoing HTTP calls they made, the way a request does. Their records gain `queries`, `cache` and `outgoing_requests`, each a list of the same entries a request sends, with `start_ms` counted from the start of the run, and beside each list a count of what was left out of it: `queries_dropped`, `cache_dropped` and `outgoing_requests_dropped`. They ride on the record the run already sends, so nothing extra is sent. On by default for every recorded run, which is not sampled: switch it off with `LB_TRACK_RUN_QUERIES=false`.

@@ -246,6 +246,13 @@ return [
     | finds out whether the server is back. Set slow_answer to 0 to only count
     | a server that does not answer at all.
     |
+    | Nothing is kept without a login key and a project key, since the server
+    | refuses every event sent without them. What the buffer no longer needs
+    | is removed by `larabug:flush --prune`, which the package schedules daily
+    | and runs after every composer install or update. Switching the buffer
+    | off has that prune remove what it kept. `larabug:flush --prune --all`
+    | removes everything the package keeps on disk, `--dry-run` only lists it.
+    |
     */
     'retry_buffer' => [
         'enabled' => env('LB_RETRY_BUFFER_ENABLED', true),

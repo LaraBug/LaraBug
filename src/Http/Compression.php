@@ -17,7 +17,8 @@ use Psr\Http\Message\ResponseInterface;
  *
  * What a server said is kept in a small file beside the other state the
  * package keeps, since under PHP-FPM a process forgets everything when its
- * request ends, and is read once per process.
+ * request ends, and is read once per process. The bodies themselves are
+ * compressed in memory and never written anywhere.
  */
 class Compression
 {
@@ -116,6 +117,49 @@ class Compression
         static::$statePath = $statePath;
     }
 
+    /**
+     * The file goes once it no longer says anything: compression is switched
+     * off, or it names a server this application no longer sends to. Removed
+     * otherwise only with --all, after which the next answer from the server
+     * says again whether it reads gzip.
+     *
+     * @return array<string, string> Path => why it goes.
+     */
+    public function prune(bool $everything = false, bool $dryRun = false): array
+    {
+        try {
+            $removed = [];
+            $path = $this->statePath();
+
+            if (is_file($path)) {
+                $reason = match (true) {
+                    $everything => 'state, removed with --all',
+                    ! config('larabug.compression.enabled', true) => 'state of compression, which is switched off',
+                    @file_get_contents($path) !== $this->server => 'state about a server this application no longer sends to',
+                    default => null,
+                };
+
+                if ($reason !== null) {
+                    LocalFiles::remove($path, $reason, $dryRun, $removed);
+                }
+
+                if (! $dryRun) {
+                    unset(static::$readsGzip[$this->server]);
+                }
+            }
+
+            $temporaryFile = '/^'.preg_quote(basename($path), '/').'\.[0-9a-f]{8}\.tmp$/';
+
+            foreach (LocalFiles::temporaryFiles(dirname($path), $temporaryFile, $everything) as $temporary) {
+                LocalFiles::remove($temporary, 'temporary file of a write that never finished', $dryRun, $removed);
+            }
+
+            return $removed;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
     protected function serverReadsGzip(): bool
     {
         return static::$readsGzip[$this->server] ??= $this->stateSaysServerReadsGzip();
@@ -149,13 +193,7 @@ class Compression
                 return;
             }
 
-            $directory = dirname($path);
-
-            if (! is_dir($directory) && ! @mkdir($directory, 0775, true) && ! is_dir($directory)) {
-                return;
-            }
-
-            @file_put_contents($path, $this->server, LOCK_EX);
+            LocalFiles::write($path, $this->server);
         } catch (Throwable) {
             //
         }

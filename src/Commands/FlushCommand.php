@@ -4,14 +4,18 @@ namespace LaraBug\Commands;
 
 use LaraBug\Http\Client;
 use LaraBug\Http\FlushStop;
+use LaraBug\Http\LocalFiles;
 use LaraBug\Http\RetryBuffer;
 use Illuminate\Console\Command;
 
 class FlushCommand extends Command
 {
-    protected $signature = 'larabug:flush';
+    protected $signature = 'larabug:flush
+        {--prune : Remove the files LaraBug no longer needs instead of sending anything}
+        {--all : With --prune, remove everything LaraBug keeps on disk, events that were never sent included}
+        {--dry-run : With --prune, list what would be removed without removing it}';
 
-    protected $description = 'Send the events LaraBug kept while its server could not take them';
+    protected $description = 'Send the events LaraBug kept while its server could not take them, or remove what LaraBug keeps on disk';
 
     /**
      * Always exits 0. A server that is still down is the reason the events are
@@ -20,10 +24,14 @@ class FlushCommand extends Command
      */
     public function handle(Client $client): int
     {
+        if ($this->option('prune') || $this->option('all') || $this->option('dry-run')) {
+            return $this->prune();
+        }
+
         $retryBuffer = RetryBuffer::fromConfig();
 
         if ($retryBuffer === null) {
-            $this->comment('[LaraBug] The retry buffer is disabled, nothing to send');
+            $this->comment('[LaraBug] The retry buffer is disabled, nothing to send. `php artisan larabug:flush --prune` removes what it kept');
 
             return self::SUCCESS;
         }
@@ -59,5 +67,36 @@ class FlushCommand extends Command
         };
 
         return self::SUCCESS;
+    }
+
+    protected function prune(): int
+    {
+        $dryRun = (bool) $this->option('dry-run');
+
+        $removed = LocalFiles::prune((bool) $this->option('all'), $dryRun);
+
+        foreach ($removed as $path => $reason) {
+            $this->line(($dryRun ? 'Would remove ' : 'Removed ').$this->relative($path)." ({$reason})");
+        }
+
+        $count = count($removed);
+        $files = str('file')->plural($count);
+
+        if ($dryRun) {
+            $this->info("[LaraBug] {$count} {$files} would be removed, nothing was removed");
+
+            return self::SUCCESS;
+        }
+
+        $this->info("[LaraBug] Removed {$count} {$files}");
+
+        return self::SUCCESS;
+    }
+
+    protected function relative(string $path): string
+    {
+        $base = rtrim(base_path(), '/\\').DIRECTORY_SEPARATOR;
+
+        return str_starts_with($path, $base) ? substr($path, strlen($base)) : $path;
     }
 }

@@ -133,7 +133,7 @@ class Client
      */
     public function keepsFailedSends(): bool
     {
-        return RetryBuffer::fromConfig() !== null;
+        return $this->retryBuffer() !== null;
     }
 
     /**
@@ -148,7 +148,7 @@ class Client
      */
     protected function send(array $payload, array $options = []): ?ResponseInterface
     {
-        $retryBuffer = RetryBuffer::fromConfig();
+        $retryBuffer = $this->retryBuffer();
 
         if ($retryBuffer?->accepts($payload) && $retryBuffer->isPaused()) {
             $retryBuffer->keep($payload);
@@ -175,6 +175,23 @@ class Client
         $retryBuffer?->handle($payload, $response, $this, $seconds, $probing);
 
         return $response;
+    }
+
+    /**
+     * The buffer failed sends are kept in. None without a login key and a
+     * project key: the server refuses every event sent without them, so one
+     * kept would only wait on disk until it is too old. Without one, an
+     * application with no key that cannot reach the server, a laptop offline
+     * or a CI job without a network, wrote its telemetry to disk on every
+     * request.
+     */
+    protected function retryBuffer(): ?RetryBuffer
+    {
+        if (trim($this->login) === '' || trim($this->project) === '') {
+            return null;
+        }
+
+        return RetryBuffer::fromConfig();
     }
 
     /**

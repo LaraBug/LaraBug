@@ -7,6 +7,7 @@ use Monolog\Logger;
 use SplObjectStorage;
 use LaraBug\Http\Client;
 use LaraBug\Support\Dsn;
+use LaraBug\Http\LocalFiles;
 use InvalidArgumentException;
 use LaraBug\Http\RetryBuffer;
 use LaraBug\Logger\LogBuffer;
@@ -48,6 +49,7 @@ use LaraBug\Console\ScheduledTaskListeners;
 use LaraBug\Http\Middleware\CaptureRequest;
 use Illuminate\View\Compilers\BladeCompiler;
 use LaraBug\Logger\LaraBugDeprecationHandler;
+use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Foundation\Bus\PendingDispatch;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Foundation\CachesRoutes;
@@ -197,6 +199,26 @@ class ServiceProvider extends BaseServiceProvider
                     ->command('larabug:flush')
                     ->everyMinute()
                     ->when(fn () => RetryBuffer::fromConfig()?->hasEntries() ?? false);
+            });
+        }
+
+        // What the package keeps on disk goes once it is no longer needed,
+        // see LocalFiles: daily on every server, each keeping its own files,
+        // and after every composer install or update, which runs
+        // package:discover, so files an earlier version left go with the
+        // upgrade.
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+            $schedule
+                ->command('larabug:flush --prune')
+                ->daily()
+                ->when(fn () => LocalFiles::exist());
+        });
+
+        if ($this->app->runningInConsole()) {
+            $this->app['events']->listen(CommandFinished::class, function (CommandFinished $event) {
+                if ($event->command === 'package:discover') {
+                    LocalFiles::prune();
+                }
             });
         }
 

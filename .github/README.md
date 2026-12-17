@@ -112,6 +112,32 @@ LB_COMPRESS=true
 LB_COMPRESS_THRESHOLD=1024
 ```
 
+## What the SDK keeps on disk
+
+The SDK writes to one directory, `storage/larabug`, and nowhere else. It never writes to the system's temporary directory, and it never writes a compressed payload: bodies are gzip compressed in memory.
+
+| Path | What it is | How long it stays |
+| --- | --- | --- |
+| `retry-buffer/*.json` | One event the server could not take, as plain JSON | Until it is sent, and at most `LB_RETRY_BUFFER_MAX_AGE` seconds (a day by default). Never more than `LB_RETRY_BUFFER_MAX_EVENTS` files or `LB_RETRY_BUFFER_MAX_BYTES` bytes |
+| `retry-buffer/*.tmp` | An event being written, renamed to `.json` once it is complete | An hour, when the process writing it was stopped halfway |
+| `retry-buffer/.retry-after` | Until when sending is paused after an outage | Until the server answers again, or an hour after the pause ran out |
+| `retry-buffer/.lock` | Keeps two processes from sending the same event | Until nothing is waiting and no flush is running |
+| `accepts-gzip` | The server URL, once that server has said it reads gzip | While it is true. Removed when compression is switched off or the server changes |
+| `cve-settled` | When the lockfiles last looked unchanged, so they are not hashed after every request | While it holds, at most `LB_CVE_REQUEST_THROTTLE_HOURS`. Removed when the request trigger is switched off |
+
+On a server that reaches LaraBug, that leaves `accepts-gzip` and `cve-settled`, a few hundred bytes. The retry buffer directory only appears during an outage and goes again afterwards. Nothing is buffered without a login key and a project key, so a laptop or a CI job without a key writes nothing there.
+
+`php artisan larabug:flush --prune` removes what is no longer needed: events past the bounds, a buffer that was switched off or moved with `LB_RETRY_BUFFER_PATH`, state that ran out, and temporary files of writes that never finished. The package schedules it daily on every server (it needs `schedule:run`), and runs it after every `composer install` or `composer update`, so files an earlier version left behind go with the upgrade. It only ever removes files named the way the SDK names them, so a buffer pointed at a directory of your own leaves your files alone.
+
+```
+php artisan larabug:flush --prune --dry-run   # list what would be removed
+php artisan larabug:flush --prune --all       # remove everything the SDK keeps, unsent events included
+```
+
+To keep nothing on disk at all, switch off the retry buffer (`LB_RETRY_BUFFER_ENABLED=false`), compression (`LB_COMPRESS=false`) and the request trigger of the CVE check (`LB_CVE_TRIGGER=schedule`), then run `php artisan larabug:flush --prune --all` once. Every write is best effort: on a read only filesystem the SDK keeps working and keeps nothing.
+
+The SDK also puts a few short lived entries in your application's cache: the `sleep` window per exception, the EXPLAIN interval per query, the deprecation counters and the CVE check's last sent hashes. With the `file` cache driver, Laravel only deletes an expired entry when it is read again, so those stay in `storage/framework/cache` like any other expired entry of your application.
+
 ## SDK version
 
 Every request the SDK sends carries an `X-LaraBug-Sdk` header naming the SDK, PHP and Laravel versions, for example `larabug-php/4.0.2 php/8.4.27 laravel/13.42.0`. The SDK version is read from Composer and is `unknown` when Composer does not list the package. An event flushed from the retry buffer carries the version that sent it, not the one that kept it.

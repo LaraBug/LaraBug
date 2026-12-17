@@ -62,6 +62,17 @@ class RetryBuffer
      */
     protected static array $unbufferedTypes = ['cve_scan', 'queue_depth_batch'];
 
+    /**
+     * The name of a kept event: when it was written, a random part, and the
+     * stream it counts against. Only files named like this are ever read or
+     * removed, so a buffer pointed at a directory that holds anything else
+     * leaves that alone.
+     */
+    protected static string $entry = '/^\d{10}\.\d{6}-[0-9a-f]{8}(-(issues|telemetry))?\.json$/';
+
+    /** An event being written, and a pause being written. */
+    protected static string $temporaryFile = '/^(\d{10}\.\d{6}-[0-9a-f]{8}(-(issues|telemetry))?|\.retry-after\.[0-9a-f]{8})\.tmp$/';
+
     public function __construct(
         protected readonly string $path,
         protected readonly int $maxEvents = 500,
@@ -80,28 +91,43 @@ class RetryBuffer
     public static function fromConfig(): ?self
     {
         try {
-            $config = (array) config('larabug.retry_buffer', []);
-
-            if (! filter_var($config['enabled'] ?? true, FILTER_VALIDATE_BOOL)) {
+            if (! filter_var(config('larabug.retry_buffer.enabled', true), FILTER_VALIDATE_BOOL)) {
                 return null;
             }
 
-            $path = (string) ($config['path'] ?? '');
-
-            if ($path === '') {
-                $path = storage_path('larabug/retry-buffer');
-            }
-
-            return new self(
-                rtrim($path, '/\\'),
-                max(1, (int) ($config['max_events'] ?? 500)),
-                max(1, (int) ($config['max_bytes'] ?? 5 * 1024 * 1024)),
-                max(1, (int) ($config['max_age'] ?? 86400)),
-                slowAnswer: max(0.0, (float) ($config['slow_answer'] ?? 2)),
-            );
+            return static::asConfigured();
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * The buffer at the configured path, or another, bounded as configured
+     * whether or not it is switched on. For pruning what a buffer left.
+     */
+    public static function asConfigured(?string $path = null): self
+    {
+        $config = (array) config('larabug.retry_buffer', []);
+
+        return new self(
+            $path ?? static::configuredPath(),
+            max(1, (int) ($config['max_events'] ?? 500)),
+            max(1, (int) ($config['max_bytes'] ?? 5 * 1024 * 1024)),
+            max(1, (int) ($config['max_age'] ?? 86400)),
+            slowAnswer: max(0.0, (float) ($config['slow_answer'] ?? 2)),
+        );
+    }
+
+    public static function configuredPath(): string
+    {
+        $path = (string) config('larabug.retry_buffer.path', '');
+
+        return rtrim($path === '' ? static::defaultPath() : $path, '/\\');
+    }
+
+    public static function defaultPath(): string
+    {
+        return storage_path('larabug/retry-buffer');
     }
 
     /**
@@ -241,9 +267,9 @@ class RetryBuffer
                 $this->streamOf($payload),
             );
 
-            if (@file_put_contents("{$name}.tmp", $json) === false) {
-                @unlink("{$name}.tmp");
-
+            // A prune may have removed the directory once it was empty, in
+            // the moment between making sure it exists and writing to it.
+            if (! $this->write("{$name}.tmp", $json) && ! ($this->ensureDirectoryExists() && $this->write("{$name}.tmp", $json))) {
                 return;
             }
 
@@ -253,7 +279,7 @@ class RetryBuffer
                 return;
             }
 
-            $this->prune();
+            $this->trim();
         } catch (Throwable) {
             //
         }
@@ -279,6 +305,8 @@ class RetryBuffer
 
         try {
             if ($this->isPaused()) {
+                $this->trim();
+
                 return new FlushResult(remaining: $this->count(), stoppedBy: FlushStop::Paused);
             }
 
@@ -302,7 +330,11 @@ class RetryBuffer
                 return new FlushResult(remaining: $this->count(), stoppedBy: FlushStop::Locked);
             }
 
-            return $this->sendEntries($client, $limit);
+            $result = $this->sendEntries($client, $limit);
+
+            $this->trim();
+
+            return $result;
         } catch (Throwable) {
             return new FlushResult(remaining: $this->count());
         } finally {
@@ -552,7 +584,7 @@ class RetryBuffer
             return;
         }
 
-        @file_put_contents("{$this->path}/.retry-after", (string) $until, LOCK_EX);
+        LocalFiles::write("{$this->path}/.retry-after", (string) $until);
     }
 
     protected function isSlow(float $seconds): bool
@@ -570,18 +602,82 @@ class RetryBuffer
     }
 
     /**
-     * Remove what is past its age, then the oldest until the buffer is within
-     * its count and its size again. Temporary files left by a process that
-     * died while writing go once they are an hour old.
+     * Remove what the buffer no longer needs, see LocalFiles::prune().
+     *
+     * Past its bounds, and the temporary files of writers that stopped. A
+     * pause that ran out more than an hour ago, which nothing will lift once
+     * nothing is sent anymore, while one that ran out moments ago is what
+     * lets a single process find out whether the server is back. The lock,
+     * once there is nothing left to flush and nobody is flushing. And the
+     * directory, once that leaves it empty.
+     *
+     * @param  bool  $everything  Every kept event too, and every temporary file.
+     * @param  bool  $isAbandoned  Nothing will send from this buffer again: it is switched off, or no longer configured.
+     * @return array<string, string> Path => why it goes.
      */
-    protected function prune(): void
+    public function prune(bool $everything = false, bool $dryRun = false, bool $isAbandoned = false): array
     {
+        try {
+            if (! is_dir($this->path)) {
+                return [];
+            }
+
+            $removed = [];
+
+            if ($everything || $isAbandoned) {
+                $reason = $everything
+                    ? 'kept event, removed with --all'
+                    : 'kept event in a retry buffer that is switched off or no longer configured';
+
+                foreach ($this->entries() as $file) {
+                    LocalFiles::remove($file, $reason, $dryRun, $removed);
+                }
+            }
+
+            $removed += $this->trim($dryRun, $everything);
+
+            if (is_file("{$this->path}/.retry-after")) {
+                $reason = match (true) {
+                    $everything => 'pause, removed with --all',
+                    $isAbandoned => 'pause of a retry buffer that is switched off or no longer configured',
+                    $this->pausedUntil() < time() - 3600 => 'pause that ran out more than an hour ago',
+                    default => null,
+                };
+
+                if ($reason !== null) {
+                    LocalFiles::remove("{$this->path}/.retry-after", $reason, $dryRun, $removed);
+                }
+            }
+
+            $removed += $this->pruneLock($dryRun, array_diff($this->entries(), array_keys($removed)) === []);
+
+            if (! $dryRun) {
+                @rmdir($this->path);
+            }
+
+            return $removed;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Remove what is past its age, then the oldest until the buffer is within
+     * its count and its size again, then temporary files left by a process
+     * that died while writing once they are an hour old.
+     *
+     * @param  bool  $allTemporaryFiles  Of any age, a writer's that is still running included.
+     * @return array<string, string> Path => why it goes.
+     */
+    protected function trim(bool $dryRun = false, bool $allTemporaryFiles = false): array
+    {
+        $removed = [];
         $oldestKept = time() - $this->maxAge;
         $sizes = [];
 
         foreach ($this->entries() as $file) {
             if ($this->writtenAt($file) < $oldestKept) {
-                @unlink($file);
+                LocalFiles::remove($file, 'kept event past the age bound', $dryRun, $removed);
 
                 continue;
             }
@@ -600,16 +696,49 @@ class RetryBuffer
                 break;
             }
 
-            @unlink($file);
+            LocalFiles::remove($file, 'kept event past the count or size bound', $dryRun, $removed);
             $count--;
             $bytes -= $size;
         }
 
-        foreach (@glob("{$this->path}/*.tmp") ?: [] as $temporary) {
-            if ($this->writtenAt($temporary) < time() - 3600) {
-                @unlink($temporary);
-            }
+        foreach (LocalFiles::temporaryFiles($this->path, static::$temporaryFile, $allTemporaryFiles) as $temporary) {
+            LocalFiles::remove($temporary, 'temporary file of a write that never finished', $dryRun, $removed);
         }
+
+        return $removed;
+    }
+
+    /**
+     * The lock goes only while it can be taken, so never from under a flush.
+     *
+     * @return array<string, string>
+     */
+    protected function pruneLock(bool $dryRun, bool $bufferIsEmpty): array
+    {
+        $path = "{$this->path}/.lock";
+
+        if (! $bufferIsEmpty || ! is_file($path)) {
+            return [];
+        }
+
+        $lock = @fopen($path, 'c');
+
+        if ($lock === false) {
+            return [];
+        }
+
+        $removed = [];
+
+        try {
+            if (@flock($lock, LOCK_EX | LOCK_NB)) {
+                LocalFiles::remove($path, 'lock of a buffer with nothing left to send', $dryRun, $removed);
+            }
+        } finally {
+            @flock($lock, LOCK_UN);
+            @fclose($lock);
+        }
+
+        return $removed;
     }
 
     /**
@@ -620,11 +749,10 @@ class RetryBuffer
     protected function entries(): array
     {
         try {
-            $files = @glob("{$this->path}/*.json");
-
-            if (! $files) {
-                return [];
-            }
+            $files = array_values(array_filter(
+                @glob("{$this->path}/*.json") ?: [],
+                fn (string $file) => preg_match(static::$entry, basename($file)) === 1,
+            ));
 
             sort($files, SORT_STRING);
 
@@ -648,6 +776,17 @@ class RetryBuffer
     protected function writtenAt(string $file): int
     {
         return (int) basename($file);
+    }
+
+    protected function write(string $path, string $contents): bool
+    {
+        if (@file_put_contents($path, $contents) !== false) {
+            return true;
+        }
+
+        @unlink($path);
+
+        return false;
     }
 
     protected function ensureDirectoryExists(): bool

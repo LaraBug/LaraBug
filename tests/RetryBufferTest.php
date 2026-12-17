@@ -828,7 +828,7 @@ class RetryBufferTest extends TestCase
     public function an_unreadable_event_is_dropped_without_stopping_the_flush()
     {
         $this->writeEntry(time() - 20, ['type' => 'logs_batch', 'number' => 1]);
-        file_put_contents(sprintf('%s/%010d.000000-corrupt.json', $this->retryBufferPath, time() - 30), '{not json');
+        file_put_contents(sprintf('%s/%010d.000000-0badf00d.json', $this->retryBufferPath, time() - 30), '{not json');
 
         $client = $this->client([new Response(200)]);
 
@@ -912,7 +912,7 @@ class RetryBufferTest extends TestCase
     {
         $events = array_values(array_filter(
             $this->app->make(Schedule::class)->events(),
-            fn ($event) => str_contains((string) $event->command, 'larabug:flush')
+            fn ($event) => str_ends_with((string) $event->command, 'larabug:flush')
         ));
 
         $this->assertCount(1, $events);
