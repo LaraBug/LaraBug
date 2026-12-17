@@ -90,6 +90,9 @@ class RequestMonitor implements RecordsMail
 
     protected readonly int $maxLivewireEvents;
 
+    /** Whether a request has started on this instance. */
+    protected bool $begun = false;
+
     public function __construct()
     {
         $this->maxQueries = (int) config('larabug.requests.max_queries', 100);
@@ -103,6 +106,47 @@ class RequestMonitor implements RecordsMail
         // so it is the only honest answer to "when did this request begin".
         // Without it bootstrap would report as nothing.
         $this->marks['start'] = defined('LARAVEL_START') ? LARAVEL_START : microtime(true);
+    }
+
+    /**
+     * Start the record of the request being served.
+     *
+     * The first request of a process starts from the state the constructor
+     * set up, with LARAVEL_START as its start. A process that keeps the
+     * application in memory (Octane, or any other worker runtime) serves one
+     * request after another on this same instance, so every later request
+     * starts from a clean record: without it one request's queries, counters,
+     * route and exception would carry into the next one's.
+     */
+    public function begin(): void
+    {
+        if ($this->begun) {
+            $this->reset(microtime(true));
+        }
+
+        $this->begun = true;
+    }
+
+    /**
+     * Forget the request this instance was recording and start again at the
+     * given moment. The work registered with beforeFlush() stays: it is
+     * registered once per process, not once per request.
+     */
+    public function reset(float $startedAt): void
+    {
+        $this->marks = ['start' => $startedAt];
+        $this->counters = array_map(static fn (): int => 0, $this->counters);
+        $this->queries = [];
+        $this->outgoing = [];
+        $this->mail = [];
+        $this->notifications = [];
+        $this->cache = [];
+        $this->livewire = [];
+        $this->livewireComponent = '';
+        $this->livewireMethod = '';
+        $this->route = null;
+        $this->exceptionId = '';
+        $this->begun = false;
     }
 
     public function mark(string $name): void
