@@ -6,6 +6,7 @@ use Throwable;
 use Carbon\Carbon;
 use LaraBug\Http\Client;
 use LaraBug\Filters\DataFilter;
+use LaraBug\Support\Credentials;
 use LaraBug\Concerns\Larabugable;
 use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
@@ -103,6 +104,12 @@ class LaraBug
 
         try {
             if ($this->isSkipEnvironment()) {
+                return false;
+            }
+
+            // Without both keys the server refuses the report, after the
+            // application has waited for it to say so.
+            if (! Credentials::fromConfig(app('config'))->isComplete()) {
                 return false;
             }
 

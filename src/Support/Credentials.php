@@ -37,6 +37,16 @@ final class Credentials
         );
     }
 
+    /**
+     * Whether there is anything to send with. Without both keys every send is
+     * refused, so an application that has not set them up (a local checkout, a
+     * CI run) collects nothing and sends nothing.
+     */
+    public function isComplete(): bool
+    {
+        return trim($this->loginKey) !== '' && trim($this->projectKey) !== '';
+    }
+
     private static function string(mixed $value): string
     {
         return is_scalar($value) ? (string) $value : '';
