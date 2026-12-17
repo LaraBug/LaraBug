@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 use Illuminate\Foundation\Bus\PendingDispatch;
 
 if (! function_exists('dispatch_tracked')) {

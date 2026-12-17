@@ -2,6 +2,7 @@
 
 $finder = Symfony\Component\Finder\Finder::create()
     ->notPath('vendor')
+    ->notPath('build')
     ->notPath('bootstrap')
     ->notPath('storage')
     ->notPath('nova')

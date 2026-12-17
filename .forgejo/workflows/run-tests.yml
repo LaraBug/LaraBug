@@ -107,3 +107,32 @@ jobs:
 
       - name: Execute tests
         run: vendor/bin/phpunit
+
+  static-analysis:
+    runs-on: ubuntu-latest
+
+    name: Static analysis
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.4
+          extensions: dom, curl, libxml, mbstring, zip, pdo, sqlite, pdo_sqlite
+          coverage: none
+
+      # Larastan is installed here rather than kept in require-dev, where its
+      # Laravel constraints would lift the lowest versions the matrix tests.
+      - name: Install dependencies
+        run: |
+          composer require --dev "larastan/larastan:^3.0" --no-interaction --no-update
+          composer update --prefer-stable --prefer-dist --no-interaction
+
+      - name: Run PHPStan
+        run: vendor/bin/phpstan analyse --no-progress
+
+      - name: Check code style
+        run: vendor/bin/php-cs-fixer fix --dry-run --diff

@@ -1,0 +1,175 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Trait LaraBug\\Concerns\\Trackable is used zero times and is not analysed\.$#'
+			identifier: trait.unused
+			count: 1
+			path: src/Concerns/Trackable.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getBody'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Cve/RequestTrigger.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getStatusCode'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Cve/RequestTrigger.php
+
+		-
+			message: '#^Instanceof between Illuminate\\Foundation\\Application and Illuminate\\Foundation\\Application will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 1
+			path: src/LaraBug.php
+
+		-
+			message: '#^Offset ''function'' on array\{function\: string, line\?\: int, file\?\: string, class\?\: class\-string, type\?\: ''\-\>''\|''\:\:'', args\?\: list\<mixed\>, object\?\: object\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: src/LaraBug.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getStatusCode'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Logger/LogBuffer.php
+
+		-
+			message: '#^Trait LaraBug\\Queue\\Concerns\\Trackable is used zero times and is not analysed\.$#'
+			identifier: trait.unused
+			count: 1
+			path: src/Queue/Concerns/Trackable.php
+
+		-
+			message: '#^Undefined variable\: \$this$#'
+			identifier: variable.undefined
+			count: 4
+			path: src/Queue/DispatchMacros.php
+
+		-
+			message: '#^Access to an undefined property LaraBug\\Queue\\DispatchMixin\:\:\$job\.$#'
+			identifier: property.notFound
+			count: 1
+			path: src/Queue/DispatchMixin.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getStatusCode'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/EventBuffer.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: src/Queue/JobDataCollector.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 3
+			path: src/Queue/JobEventSubscriber.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/JobMonitor.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Illuminate\\Contracts\\Queue\\Queue and ''creationTimeOfOldes…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/QueueDepthSampler.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Illuminate\\Contracts\\Queue\\Queue and ''delayedSize'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/QueueDepthSampler.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Illuminate\\Contracts\\Queue\\Queue and ''pendingSize'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/QueueDepthSampler.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Illuminate\\Contracts\\Queue\\Queue and ''reservedSize'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Queue/QueueDepthSampler.php
+
+		-
+			message: '#^Call to function is_object\(\) with Illuminate\\Contracts\\Mail\\Mailable will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Requests/RequestListeners.php
+
+		-
+			message: '#^Property Illuminate\\Mail\\SendQueuedMailable\:\:\$mailable \(Illuminate\\Contracts\\Mail\\Mailable\) on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.property
+			count: 1
+			path: src/Requests/RequestListeners.php
+
+		-
+			message: '#^Readonly property LaraBug\\Support\\Dsn\:\:\$loginKey is assigned outside of the constructor\.$#'
+			identifier: property.readOnlyAssignNotInConstructor
+			count: 1
+			path: src/Support/Dsn.php
+
+		-
+			message: '#^Readonly property LaraBug\\Support\\Dsn\:\:\$projectKey is assigned outside of the constructor\.$#'
+			identifier: property.readOnlyAssignNotInConstructor
+			count: 1
+			path: src/Support/Dsn.php
+
+		-
+			message: '#^Readonly property LaraBug\\Support\\Dsn\:\:\$server is assigned outside of the constructor\.$#'
+			identifier: property.readOnlyAssignNotInConstructor
+			count: 1
+			path: src/Support/Dsn.php
+
+		-
+			message: '#^Unsafe usage of new static\(\)\.$#'
+			identifier: new.static
+			count: 2
+			path: src/Support/Dsn.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Support/ExceptionGrouping.php
+
+		-
+			message: '#^Result of && is always false\.$#'
+			identifier: booleanAnd.alwaysFalse
+			count: 1
+			path: src/Support/ExceptionGrouping.php
+
+		-
+			message: '#^Call to function method_exists\(\) with Illuminate\\Foundation\\Exceptions\\Handler and ''mapException'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Support/ExceptionReporting.php
+
+		-
+			message: '#^Call to function method_exists\(\) with NunoMaduro\\Collision\\Adapters\\Laravel\\ExceptionHandler and ''shouldReport'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: src/Support/ExceptionReporting.php
+
+		-
+			message: '#^Instanceof between NunoMaduro\\Collision\\Adapters\\Laravel\\ExceptionHandler and Illuminate\\Foundation\\Exceptions\\Handler will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: src/Support/ExceptionReporting.php
+
+		-
+			message: '#^Unreachable statement \- code above always terminates\.$#'
+			identifier: deadCode.unreachable
+			count: 1
+			path: src/Support/ExceptionReporting.php

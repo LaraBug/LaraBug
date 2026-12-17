@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Queue;
 
 use Illuminate\Foundation\Bus\PendingChain;

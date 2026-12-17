@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Queue;
 
 class LoadMonitor
@@ -18,9 +20,9 @@ class LoadMonitor
 
     public function __construct()
     {
-        $this->highLoadThreshold = config('larabug.jobs.auto_batch_threshold', 10); // jobs/min
-        $this->lowLoadThreshold = config('larabug.jobs.auto_batch_disable_threshold', 5); // jobs/min
-        $this->cooldownMinutes = config('larabug.jobs.auto_batch_cooldown', 5); // minutes
+        $this->highLoadThreshold = (int) config('larabug.jobs.auto_batch_threshold', 10); // jobs/min
+        $this->lowLoadThreshold = (int) config('larabug.jobs.auto_batch_disable_threshold', 5); // jobs/min
+        $this->cooldownMinutes = (int) config('larabug.jobs.auto_batch_cooldown', 5); // minutes
     }
 
     /**

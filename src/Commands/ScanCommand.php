@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Commands;
 
 use LaraBug\Http\Client;
@@ -74,8 +76,8 @@ class ScanCommand extends Command
             return self::FAILURE;
         }
 
-        $status = method_exists($response, 'getStatusCode') ? $response->getStatusCode() : 0;
-        $body = method_exists($response, 'getBody') ? (string) $response->getBody() : '';
+        $status = $response->getStatusCode();
+        $body = (string) $response->getBody();
 
         if ($status === 403) {
             $this->error('CVE scanning is not enabled on this project in LaraBug. Enable it on the project settings page.');
