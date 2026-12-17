@@ -42,6 +42,8 @@ If the project maintainer has any additional requirements, you will find them li
 
 - **[PSR-2 Coding Standard](https://github.com/php-fig/fig-standards/blob/master/accepted/PSR-2-coding-style-guide.md)** - The easiest way to apply the conventions is to install [PHP Code Sniffer](https://pear.php.net/package/PHP_CodeSniffer).
 
+- **Static analysis and style** - The source declares strict types. Run `vendor/bin/php-cs-fixer fix` and PHPStan before you send a pull request. Larastan is not in `require-dev` (it would lift the lowest Laravel version the tests run against), so install it first with `composer require --dev larastan/larastan:^3.0 --no-update && composer update`, run `vendor/bin/phpstan analyse`, and leave the change to `composer.json` out of your commit.
+
 - **Add tests!** - Your patch won't be accepted if it doesn't have tests.
 
 - **Document any change in behaviour** - Make sure the `README.md` and any other relevant documentation are kept up-to-date.

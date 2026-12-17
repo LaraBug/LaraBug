@@ -1,0 +1,16 @@
+# Larastan is not a dev dependency on purpose: its Laravel constraints would
+# lift the lowest Laravel 12 the test matrix installs. Install it to run this:
+#   composer require --dev larastan/larastan:^3.0 --no-update && composer update
+#   vendor/bin/phpstan analyse
+includes:
+    - vendor/larastan/larastan/extension.neon
+    - phpstan-baseline.neon
+
+parameters:
+    level: 5
+    paths:
+        - src
+    tmpDir: build/phpstan
+    # The baseline holds defensive checks for interfaces that grew between
+    # Laravel 11 and 13, so some of it only applies to one of them.
+    reportUnmatchedIgnoredErrors: false

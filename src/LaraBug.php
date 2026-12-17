@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug;
 
 use Throwable;
@@ -241,7 +243,7 @@ class LaraBug
         $data['host'] = Request::server('SERVER_NAME');
         $data['method'] = Request::method();
         $data['fullUrl'] = Request::fullUrl();
-        $data['exception'] = $exception->getMessage() ?? '-';
+        $data['exception'] = $exception->getMessage();
         $data['error'] = $exception->getTraceAsString();
         $data['line'] = $exception->getLine();
         $data['file'] = $exception->getFile();
@@ -266,7 +268,7 @@ class LaraBug
 
         $data['storage'] = array_filter($data['storage']);
 
-        $count = config('larabug.lines_count');
+        $count = (int) config('larabug.lines_count');
 
         if ($count > 50) {
             $count = 12;

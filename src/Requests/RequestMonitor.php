@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Requests;
 
 use Throwable;
@@ -534,7 +536,7 @@ class RequestMonitor implements RecordsMail
         $headers = [];
 
         foreach ($request->headers->all() as $name => $values) {
-            $headers[$name] = is_array($values) ? implode(', ', $values) : (string) $values;
+            $headers[$name] = implode(', ', $values);
         }
 
         // A constant marker, not one that preserves the length: the length of

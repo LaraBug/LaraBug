@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Filters;
 
 use Illuminate\Support\Str;

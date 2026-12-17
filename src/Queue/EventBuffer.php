@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Queue;
 
 use Countable;
@@ -36,8 +38,9 @@ class EventBuffer implements Countable
     {
         $this->client = $client;
         $this->config = $config;
-        $this->batchSize = $config['jobs']['batch_size'] ?? 50;
-        $this->flushInterval = $config['jobs']['flush_interval'] ?? 30;
+        // Cast, since a value set in .env arrives as a string.
+        $this->batchSize = (int) ($config['jobs']['batch_size'] ?? 50);
+        $this->flushInterval = (int) ($config['jobs']['flush_interval'] ?? 30);
         $this->lastFlushTime = time();
         $this->loadMonitor = new LoadMonitor();
 
