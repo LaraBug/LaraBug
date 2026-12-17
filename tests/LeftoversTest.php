@@ -273,10 +273,6 @@ class LeftoversTest extends TestCase
         $this->assertFileExists($marker);
     }
 
-    /**
-     * What 4.0 to 4.3 left in storage/larabug: two events, a write that never
-     * finished, the pause and the lock, and the two state files.
-     */
     #[Test]
     public function what_an_old_release_wrote_during_a_zero_downtime_deploy_is_removed_before_the_first_send()
     {
@@ -308,6 +304,10 @@ class LeftoversTest extends TestCase
     #[Test]
     public function leftovers_that_cannot_be_removed_do_not_stop_the_send()
     {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('Root writes to a read-only directory regardless of its mode.');
+        }
+
         $this->earlierVersionStorage();
         chmod("{$this->storage}/larabug", 0555);
 
@@ -324,6 +324,10 @@ class LeftoversTest extends TestCase
         return new Client('login-key', 'project-key', new GuzzleClient(['handler' => HandlerStack::create($answers)]));
     }
 
+    /**
+     * What 4.0 to 4.3 left in storage/larabug: two events, a write that never
+     * finished, the pause and the lock, and the two state files.
+     */
     protected function earlierVersionStorage(): void
     {
         $buffer = "{$this->storage}/larabug/retry-buffer";
