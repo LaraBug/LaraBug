@@ -13,7 +13,7 @@ Each area ends with a verdict for every idea in it:
 
 ## The rule this review starts from: store nothing
 
-The SDK stores nothing in the host application: no files, no cache entries on any driver, no scheduled tasks. Branch `audit/storage-leftovers-v4` removes what 4.x still stores (the retry buffer and its markers, the gzip marker, the cache entries behind duplicate suppression, the report endpoint throttle, the EXPLAIN interval, the deprecation counters and the CVE hashes) and replaces it with bounded state held in memory.
+The SDK stores nothing in the host application: no files, no cache entries on any driver, no scheduled tasks. 4.4.0 removes what 4.x still stored (the retry buffer and its markers, the gzip marker, the cache entries behind duplicate suppression, the report endpoint throttle, the EXPLAIN interval, the deprecation counters and the CVE hashes) and replaces it with bounded state held in memory. The scheduled queue depth sample and CVE scan are the last things the package adds to an application; they run without the cache locks they used to take.
 
 That puts us in line with the other three:
 
@@ -70,7 +70,7 @@ Verdicts:
 
 * **Keep** head sampling with the exception re-roll. It is the same idea as Nightwatch's separate exception sample rate, and the record carries its effective rate, so the server's arithmetic stays right.
 * **Adopt** collecting nothing when there is nothing to send with. **Done**, see above. Measured locally, an application without keys now pays about what an application without the package pays.
-* **Adapt, later, high value**: send exception reports after the response instead of inside the request. Today a slow or unreachable server holds the request up to its timeout. Flare's approach (queue in memory, send at `terminate`, send at once when nothing will terminate) fits us. It needs care around `getLastExceptionId()`, which an error page reads during the request, so it would start as an option. This touches the client, which the storage branch owns.
+* **Adapt, later, high value**: send exception reports after the response instead of inside the request. Today a slow or unreachable server holds the request up to its timeout. Flare's approach (queue in memory, send at `terminate`, send at once when nothing will terminate) fits us. It needs care around `getLastExceptionId()`, which an error page reads during the request, so it would start as an option. 4.4.0 softens the cost already: after a send that took 2 seconds or got no answer, the process sends nothing for 30 seconds, so only the first request pays.
 * **Adapt, later**: a shorter timeout for exception reports (Sentry uses 5 seconds with 2 to connect, we use 15 with 3). Also in the client.
 * **Adapt, later**: trim large reports. A request with a large body is sent in full with its exception. Flare trims by strategy, Sentry caps the body by size class.
 * **Skip** sending every record type in one envelope to save the separate log send per request: it changes the ingestion API.
@@ -150,7 +150,7 @@ Verdicts:
 
 Verdicts:
 
-* **Adopt** strict types. **Done** for every file in `src/` apart from the ones the storage branch is changing.
+* **Adopt** strict types. **Done** for every file in `src/` apart from the ones the storage work rewrote for 4.4.0 (the client, compression, the lockfile scan, the leftovers and the flush and prune commands), which follow in a later release.
 * **Adopt** one buffer for records of every kind. **Done**: `Support\RecordBuffer` holds batching, the shutdown flush, rate limit handling and retries; the request, command and scheduled task buffers name their config section and their sender.
 * **Adopt** removing what does nothing. The job tracking opt in (`Trackable`, `->track()`, `dispatch_tracked()`) has set a property nobody reads since jobs became tracked by default. **Done**: deprecated for removal in 5.0, kept working until then. `JobMonitor` lost a fallback for a buffer it always has.
 * **Skip** making classes final in 4.x: the test suite and possibly applications extend some of them.
@@ -169,7 +169,7 @@ Done on this branch:
 
 Left for later, in order:
 
-1. Send exception reports after the response, with a shorter timeout (client, owned by the storage branch).
+1. Send exception reports after the response, with a shorter timeout than 15 seconds.
 2. Scope requests, jobs, commands and logs to `environments` (5.0, or behind a setting).
 3. Attach Laravel's `Context` and the exception's `context()` to reports (needs the server to show it).
 4. One `release` value with deploy variable detection.
@@ -178,26 +178,28 @@ Left for later, in order:
 7. An optional callback for the SDK's own failures, and reserved memory for out of memory errors.
 8. Remove the dead retry loop in the record buffers: the client never throws on a failed send, so the retries never run. That deprecates `requests.max_retries`, `commands.max_retries` and `schedule.max_retries`.
 9. Remove the deprecated job tracking API (5.0).
+10. Stop applying the DSN by writing it over the config when the client is built; read it where it is needed.
+11. Schedule nothing: have the server ask for a queue depth sample once a minute, the way it asks for lockfiles.
+12. Declare strict types in the files 4.4.0 rewrote.
 
-## Findings for the storage and transport branch
+## Fixed by the storage work in 4.4.0
 
-These are in files this branch did not change, because `audit/storage-leftovers-v4` owns them.
+These findings were in files another change owned, and 4.4.0 fixes them there:
 
-* **Exceptions are sent inside the request with a 15 second timeout** (`Http\Client`). A slow server holds the visitor's request that long. Sentry uses 5 seconds with 2 to connect; Nightwatch 0.5. See item 1 above.
-* **A cache outage loses the exception report.** Duplicate suppression asks the cache before sending (`LaraBug::isSleepingException()`). When the default store is Redis and Redis is down, that call throws inside the capture, and the report of the outage is dropped. Replacing the cache with memory, as that branch does, fixes it.
-* **`Client::send()` never throws on a failed send**, so the retry on throw in the record buffers never runs (item 8 above). It also catches `Exception` but not `Error`.
-* **The DSN is applied by writing the config** when the client is built, so the server address is read back from the config on every send.
-* **The provider's scheduled commands** (queue depth, retry flush, CVE scan) now sit unchanged in `ServiceProvider::registerScheduledCommands()` and `registerCveScan()`, so removing them is removing those methods and their two calls.
+* **A cache outage lost the exception report.** Duplicate suppression asked the cache before sending, and with Redis down that call threw inside the capture. It is memory now.
+* **An `Error` thrown while sending escaped the send.** It is swallowed like any other failure of the send.
+* **The gzip answer was remembered in a file.** Bodies are compressed from the first send.
+* **The CVE scan needed the cache, a marker file and the scheduler.** Lockfiles are sent after every `composer install` and when the server asks for them.
 
 ## What the server would have to take over
 
 Under the store nothing rule the SDK only remembers what one process saw. For the rest:
 
-* **Duplicate suppression** (`sleep`): today a cache entry stops the same exception being sent again for a minute, across processes. In memory it only holds within one process, so a burst across many workers arrives in full. The server should fold repeats into one occurrence count per issue, and answer a burst with a 429 the backoff already honours.
+* **Duplicate suppression** (`sleep`): it used to hold across processes through the cache. 4.4.0 rolls repeats up per process and sends the count with the next report (`repeats`), so a burst across many workers arrives as one report per worker. The server should add those counts up per issue, and answer a burst with a 429 the backoff already honours.
 * **Retrying failed sends**: there is no buffer to resend from. Reports already carry `occurred_at`, so the server can place late arrivals; anything sent while it was down is gone, which makes the ingest endpoint's availability, and a status the SDK can read, more important.
 * **Throttling the JavaScript report endpoint**: a per process limit is weak. The server should enforce a per project quota on browser reports, or let the browser client post to the server directly with a public key.
 * **The EXPLAIN interval**: the SDK cannot remember which statements it explained recently, so the server should either tell it (for example, the hashes it already has a fresh plan for, in the answer to a request batch) or accept repeated plans and keep one.
 * **Deprecation counts**: coalescing across processes is gone, so the server should add up the per process counts it receives.
-* **CVE scans**: without a schedule and without a remembered lockfile hash, the server should dedupe on the `content_hash` the SDK already sends and answer a known hash cheaply. An application without traffic needs `php artisan larabug:scan` in its deploy script.
+* **CVE scans**: the SDK no longer remembers a lockfile hash, so the server dedupes on the `content_hash` it sends and asks for lockfiles it has not seen lately. An application without traffic still gets a scan after every `composer install`.
 * **Queue depth**: without the scheduler, depth only comes from running workers. A queue nobody works is then silent, so the server should alert on the absence of worker records rather than on a depth sample.
-* **Gzip support**: the SDK cannot remember that the server reads gzip. The server should accept gzip on every endpoint, so the SDK can compress from the first send.
+* **Gzip support**: the SDK compresses from the first send, so every ingest endpoint has to read gzip.

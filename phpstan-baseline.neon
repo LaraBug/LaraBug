@@ -7,18 +7,6 @@ parameters:
 			path: src/Concerns/Trackable.php
 
 		-
-			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getBody'' will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: src/Cve/RequestTrigger.php
-
-		-
-			message: '#^Call to function method_exists\(\) with Psr\\Http\\Message\\ResponseInterface and ''getStatusCode'' will always evaluate to true\.$#'
-			identifier: function.alreadyNarrowedType
-			count: 1
-			path: src/Cve/RequestTrigger.php
-
-		-
 			message: '#^Instanceof between Illuminate\\Foundation\\Application and Illuminate\\Foundation\\Application will always evaluate to true\.$#'
 			identifier: instanceof.alwaysTrue
 			count: 1
