@@ -566,6 +566,16 @@ class LaraBug
         return $response;
     }
 
+    /**
+     * The user the exception happened to, when there is one.
+     *
+     * Resolving the user can run a query of its own (a session, a "remember
+     * me" cookie, a token), against the database that may well be the reason
+     * there is an exception at all. A user that cannot be resolved is left
+     * out; the report still goes.
+     *
+     * @return array<string, mixed>|null
+     */
     public function getUser(): ?array
     {
         if (! function_exists('auth')) {
@@ -576,18 +586,18 @@ class LaraBug
             return null;
         }
 
-        if (! auth()->check()) {
-            return null;
-        }
+        try {
+            $user = auth()->user();
 
-        $user = auth()->user();
+            if ($user instanceof Larabugable) {
+                return $user->toLarabug();
+            }
 
-        if ($user instanceof Larabugable) {
-            return $user->toLarabug();
-        }
-
-        if ($user instanceof Model) {
-            return $user->toArray();
+            if ($user instanceof Model) {
+                return $user->toArray();
+            }
+        } catch (Throwable) {
+            // Not worth the report it would cost.
         }
 
         return null;

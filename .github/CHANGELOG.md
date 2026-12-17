@@ -21,6 +21,7 @@ All notable changes to `larabug` will be documented in this file
 
 - Under Octane, every request after a worker's first carried the queries, counters, route and exception of the requests the worker had served before it, because the request monitor lived as long as the worker. A request now starts from a clean record, in any runtime that keeps the application in memory, and an Octane request, task or tick also starts with a fresh trace.
 - Context set with `LaraBug::context()` and not used by an exception no longer rides along with the next one: an Octane worker forgets it when a request, task or tick starts, and a queue worker when a job starts. A job on the `sync` queue runs inside the execution that dispatched it, and keeps that execution's context.
+- An exception is reported when its user cannot be resolved. Resolving the user can run a query (a session, a "remember me" cookie, a token) against the database that is often the reason for the exception, and a failure there used to drop the whole report. The report now goes without the user.
 
 ## 4.3.0 - 2026-12-10
 
