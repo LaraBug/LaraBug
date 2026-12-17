@@ -4,6 +4,7 @@ namespace LaraBug\Cve;
 
 use Throwable;
 use LaraBug\Http\Client;
+use LaraBug\Support\AfterResponse;
 use Psr\Http\Message\ResponseInterface;
 use LaraBug\Scanners\ComposerLockScanner;
 
@@ -115,7 +116,7 @@ class LockfileSender
             return false;
         }
 
-        $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
+        $trigger = strtolower((string) config('larabug.cve.trigger', 'request'));
 
         return in_array($trigger, ['request', 'both'], true);
     }
@@ -131,12 +132,6 @@ class LockfileSender
 
     protected function canWaitForResponse(): bool
     {
-        if (! app()->runningInConsole()) {
-            return true;
-        }
-
-        // Octane serves requests from a console process, and runs the
-        // terminating callbacks once each response is sent.
-        return ! empty($_SERVER['LARAVEL_OCTANE']) || ! empty($_ENV['LARAVEL_OCTANE']) || getenv('LARAVEL_OCTANE');
+        return AfterResponse::isPossible();
     }
 }

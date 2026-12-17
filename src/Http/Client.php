@@ -6,6 +6,7 @@ use Throwable;
 use GuzzleHttp\ClientInterface;
 use LaraBug\Cve\LockfileSender;
 use LaraBug\Support\SdkVersion;
+use LaraBug\Support\LeftoverCleaner;
 
 class Client
 {
@@ -75,6 +76,24 @@ class Client
      * @return \Psr\Http\Message\ResponseInterface|null
      */
     protected function post($exception, array $options)
+    {
+        $response = $this->sendRequest($exception, $options);
+
+        // What an older release still serving during a zero-downtime deploy
+        // wrote to the cache after this one cleaned up. Once per process.
+        try {
+            app(LeftoverCleaner::class)->cleanOncePerProcess();
+        } catch (Throwable $e) {
+            // Never in the way of a send.
+        }
+
+        return $response;
+    }
+
+    /**
+     * @return \Psr\Http\Message\ResponseInterface|null
+     */
+    protected function sendRequest($exception, array $options)
     {
         try {
             return $this->getGuzzleHttpClient()->request('POST', config('larabug.server'), $options + [

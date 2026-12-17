@@ -33,6 +33,11 @@ class TestCase extends \Orchestra\Testbench\TestCase
         $property = new \ReflectionProperty(\LaraBug\Cve\LockfileSender::class, 'answered');
         $property->setAccessible(true);
         $property->setValue(null, false);
+
+        // And whether the process looked for leftovers of earlier versions.
+        $property = new \ReflectionProperty(\LaraBug\Support\LeftoverCleaner::class, 'checked');
+        $property->setAccessible(true);
+        $property->setValue(null, false);
     }
 
     /**

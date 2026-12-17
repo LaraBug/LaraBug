@@ -3,7 +3,12 @@
 namespace LaraBug\Tests;
 
 use Carbon\Carbon;
+use RuntimeException;
+use LaraBug\Http\Client;
 use Illuminate\Support\Str;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Handler\MockHandler;
 use LaraBug\Support\LeftoverCleaner;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Console\Events\CommandFinished;
@@ -143,6 +148,100 @@ class LeftoverCleanerTest extends TestCase
         $this->assertSame([], $first->clean());
         $this->assertCount(5, $found);
         $this->assertNoneExist($leftovers);
+    }
+
+    /**
+     * During a zero-downtime deploy the old release keeps serving after the
+     * new one cleaned up, and can write the same entries again.
+     *
+     * @test
+     */
+    public function the_first_send_of_a_process_deletes_what_an_older_release_wrote_since()
+    {
+        $leftovers = $this->writeLeftoversOfEarlierVersions();
+        $application = $this->writeApplicationEntries();
+
+        $this->assertSame(200, $this->send()->getStatusCode());
+
+        $this->assertNoneExist($leftovers);
+
+        foreach ($application as $key => $value) {
+            $this->assertSame($value, Cache::get($key));
+        }
+
+        // Once per process: the next send does not look again.
+        $leftovers = $this->writeLeftoversOfEarlierVersions();
+
+        $this->send();
+
+        $this->assertAllExist($leftovers);
+    }
+
+    /** @test */
+    public function on_a_web_request_it_looks_once_the_response_is_out()
+    {
+        $leftovers = $this->writeLeftoversOfEarlierVersions();
+
+        $_SERVER['LARAVEL_OCTANE'] = '1';
+
+        try {
+            $this->send();
+
+            $this->assertAllExist($leftovers);
+
+            $this->app->terminate();
+        } finally {
+            unset($_SERVER['LARAVEL_OCTANE']);
+        }
+
+        $this->assertNoneExist($leftovers);
+    }
+
+    /** @test */
+    public function the_first_send_only_looks_when_the_default_store_is_a_file_store()
+    {
+        $leftovers = $this->writeLeftoversOfEarlierVersions();
+
+        $this->app['config']['cache.default'] = 'array';
+
+        $this->send();
+
+        $this->assertAllExist($leftovers);
+    }
+
+    /** @test */
+    public function a_process_that_cleaned_after_package_discover_does_not_look_again_on_its_first_send()
+    {
+        $this->finishCommand('package:discover');
+
+        $leftovers = $this->writeLeftoversOfEarlierVersions();
+
+        $this->send();
+
+        $this->assertAllExist($leftovers);
+    }
+
+    /** @test */
+    public function a_failing_cleanup_never_affects_the_send()
+    {
+        $this->app->instance(LeftoverCleaner::class, new class extends LeftoverCleaner {
+            public function cleanOncePerProcess(): void
+            {
+                throw new RuntimeException('disk gone');
+            }
+        });
+
+        $this->assertSame(200, $this->send()->getStatusCode());
+    }
+
+    protected function send()
+    {
+        $client = new Client('login', 'project');
+        $client->setGuzzleHttpClient(new \GuzzleHttp\Client([
+            'handler' => HandlerStack::create(new MockHandler([new Response(200, [], '{"id":"1"}')])),
+        ]));
+
+        return $client->report(['exception' => 'Order 1 not found']);
     }
 
     /**

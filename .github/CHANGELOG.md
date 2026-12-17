@@ -2,6 +2,12 @@
 
 All notable changes to `larabug` will be documented in this file
 
+## 3.9.1 - 2026-12-17
+
+- LaraBug adds nothing to your application's schedule any more by default. The CVE trigger now defaults to `request`: `composer.lock` is sent after every `composer install` and `composer update` (when Composer runs `package:discover`), and when LaraBug's response to a report asks for it. `schedule` and `both` still add the scheduled `larabug:scan` for an application that sets them, and `php artisan larabug:scan` still sends it by hand.
+- If you published `config/larabug.php`, it still reads `env('LB_CVE_TRIGGER', 'both')` and keeps the scheduled scan. Change that default to `request`, or set `LB_CVE_TRIGGER=request` in `.env`. `php artisan schedule:list` shows whether `larabug:scan` is still on it.
+- During a zero-downtime deploy, the old release keeps serving after the new one cleaned up at `package:discover`, and when it runs 3.8.4 or older it can write its sleep markers again. Those used to stay until the next `composer install`. Now the first time a process sends something to LaraBug, it looks for them in the default cache store and deletes them. Only when that store uses the file driver, at most once per process (remembered in memory, nothing stored), on a web request after the response is out, and never in the way of the send. Under PHP-FPM that is once per request that sends something, under Octane and in queue workers once per worker. The same rule as before applies: only files that are provably LaraBug's go.
+
 ## 3.9.0 - 2026-12-17
 
 - LaraBug keeps nothing in the application any more: no files and no cache entries. On the file cache driver Laravel only deletes an expired entry when the same key is read again, so the sleep marker of every exception that did not come back stayed in `storage/framework/cache/data` for good.

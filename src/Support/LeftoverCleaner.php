@@ -14,6 +14,11 @@ use Throwable;
  * happens any more, so they stay on disk for good. LaraBug keeps nothing in
  * the application now. This only deletes files it can prove are LaraBug's, and
  * never throws.
+ *
+ * It runs after package:discover, by larabug:prune, and once per process on
+ * the first send to LaraBug. That last one is for a zero-downtime deploy, where
+ * the old release keeps serving after the new one cleaned up, and can write
+ * the same entries again.
  */
 class LeftoverCleaner
 {
@@ -28,15 +33,64 @@ class LeftoverCleaner
         'larabug.cve.backoff_until',
     ];
 
+    /** Whether this process has looked for leftovers already. */
+    protected static bool $checked = false;
+
     /**
+     * Every file store in the cache config.
+     *
      * @return string[] The files deleted, or in a dry run the files that would be.
      */
     public function clean(bool $dryRun = false): array
     {
+        if (! $dryRun) {
+            // Covers what the first send would look for.
+            static::$checked = true;
+        }
+
+        return $this->cleanDirectories($this->cacheDirectories(), $dryRun);
+    }
+
+    /**
+     * On the first send of a process, only in the default store, and only when
+     * that is a file store: any other driver expires entries itself. After the
+     * response when there is one. Remembered in memory alone, so under PHP-FPM
+     * this is once per request that sends something, and once per worker under
+     * Octane or in a queue worker. Never throws.
+     */
+    public function cleanOncePerProcess(): void
+    {
+        if (static::$checked) {
+            return;
+        }
+
+        static::$checked = true;
+
+        try {
+            $directory = $this->fileStoreDirectory(config('cache.stores.'.config('cache.default')));
+
+            if ($directory === null) {
+                return;
+            }
+
+            AfterResponse::run(function () use ($directory) {
+                $this->cleanDirectories([$directory], false);
+            });
+        } catch (Throwable $exception) {
+            // Never in the way of a send.
+        }
+    }
+
+    /**
+     * @param string[] $directories
+     * @return string[]
+     */
+    protected function cleanDirectories(array $directories, bool $dryRun): array
+    {
         $found = [];
 
         try {
-            foreach ($this->cacheDirectories() as $directory) {
+            foreach ($directories as $directory) {
                 foreach ($this->entries($directory) as $path) {
                     if ($this->isLeftover($path)) {
                         $found[] = $path;
@@ -111,20 +165,30 @@ class LeftoverCleaner
         $directories = [];
 
         foreach ((array) config('cache.stores', []) as $store) {
-            if (! is_array($store) || ($store['driver'] ?? null) !== 'file' || ! is_string($store['path'] ?? null)) {
+            $directory = $this->fileStoreDirectory($store);
+
+            if ($directory === null) {
                 continue;
             }
 
-            if (! is_dir($store['path'])) {
-                continue;
-            }
+            $real = realpath($directory);
 
-            $real = realpath($store['path']);
-
-            $directories[$real === false ? $store['path'] : $real] = $store['path'];
+            $directories[$real === false ? $directory : $real] = $directory;
         }
 
         return array_values($directories);
+    }
+
+    /**
+     * @param mixed $store A store's config.
+     */
+    protected function fileStoreDirectory($store): ?string
+    {
+        if (! is_array($store) || ($store['driver'] ?? null) !== 'file' || ! is_string($store['path'] ?? null)) {
+            return null;
+        }
+
+        return is_dir($store['path']) ? $store['path'] : null;
     }
 
     /**

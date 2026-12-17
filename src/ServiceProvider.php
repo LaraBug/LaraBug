@@ -87,12 +87,13 @@ class ServiceProvider extends BaseServiceProvider
             }
         });
 
-        // The scheduled CVE scan, for the schedule and both triggers. It takes no
-        // withoutOverlapping() or onOneServer(), since both keep their mutex in
-        // the application's cache. A scan of an unchanged composer.lock is
-        // answered as skipped.
+        // The scheduled CVE scan, only for an application that asks for it with
+        // the schedule or both trigger. The default, request, adds nothing to
+        // the application's schedule. It takes no withoutOverlapping() or
+        // onOneServer(), since both keep their mutex in the application's
+        // cache. A scan of an unchanged composer.lock is answered as skipped.
         if (config('larabug.cve.enabled', false)) {
-            $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
+            $trigger = strtolower((string) config('larabug.cve.trigger', 'request'));
 
             if (in_array($trigger, ['schedule', 'both'], true)) {
                 $this->app->booted(function () {
