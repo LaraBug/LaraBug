@@ -2,6 +2,10 @@
 
 All notable changes to `larabug` will be documented in this file
 
+## Unreleased
+
+- Without keys to send with, nothing is collected and nothing is sent. An application that has neither `LB_DSN` nor both `LB_KEY` and `LB_PROJECT_KEY` (a local checkout, a CI run) used to record its requests, jobs, commands and log lines and send them all to a server that refused every one, and could leave them in the retry buffer on disk. Now no listener, middleware or scheduled command is registered, the log channel is not added to the application's stack (it stays defined, so a stack that names it keeps working) and `LaraBug::handle()` sends nothing. Keys set by another provider during boot, from a secrets store for example, are honoured once every provider has booted.
+
 ## 4.3.0 - 2026-12-10
 
 - A command and a scheduled task now carry the queries, cache calls and outgoing HTTP calls they made, the way a request does. Their records gain `queries`, `cache` and `outgoing_requests`, each a list of the same entries a request sends, with `start_ms` counted from the start of the run, and beside each list a count of what was left out of it: `queries_dropped`, `cache_dropped` and `outgoing_requests_dropped`. They ride on the record the run already sends, so nothing extra is sent. On by default for every recorded run, which is not sampled: switch it off with `LB_TRACK_RUN_QUERIES=false`.

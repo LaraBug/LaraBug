@@ -64,10 +64,15 @@ class ServiceProvider extends BaseServiceProvider
 
         $this->app->singleton('larabug', fn ($app): LaraBug => new LaraBug($app[Client::class]));
 
-        $channels = new LogChannels($this->app['config']);
+        // Only with keys to send with: an application that has none would
+        // otherwise pass every log line it writes through a handler whose
+        // batches are all refused.
+        if ($this->hasCredentials()) {
+            $channels = new LogChannels($this->app['config']);
 
-        $channels->addToTheApplicationsStack();
-        $channels->addToTheDeprecationsChannel();
+            $channels->addToTheApplicationsStack();
+            $channels->addToTheDeprecationsChannel();
+        }
 
         if ($this->app['log'] instanceof LogManager) {
             LogChannels::extend($this->app['log']);
@@ -136,11 +141,33 @@ class ServiceProvider extends BaseServiceProvider
         // Report exceptions without every application having to wire LaraBug
         // into its own exception handler, which is silently forgotten often
         // enough that an application looks healthy while reporting nothing.
+        // Registered with or without keys: handle() checks them per exception.
         if (config('larabug.register_exception_handler', true)) {
             $this->registerExceptionHandler();
         }
 
-        $this->registerCollectors();
+        // Nothing is collected without keys to send it with. A provider that
+        // sets them from somewhere of its own during boot is honoured once
+        // every provider has booted.
+        if ($this->hasCredentials()) {
+            $this->registerCollectors();
+
+            return;
+        }
+
+        $this->app->booted(function (): void {
+            if ($this->hasCredentials()) {
+                $this->registerCollectors();
+            }
+        });
+    }
+
+    /**
+     * Whether there are keys to send with.
+     */
+    protected function hasCredentials(): bool
+    {
+        return Credentials::fromConfig($this->app['config'])->isComplete();
     }
 
     /**
@@ -187,11 +214,16 @@ class ServiceProvider extends BaseServiceProvider
     protected function registerBuffers(): void
     {
         // Log shipping buffer. Bound lazily, so an app that never logs to the
-        // channel never builds one.
-        $this->app->singleton(LogBuffer::class, fn ($app): LogBuffer => new LogBuffer(
-            $app[Client::class],
-            $app['config']->get('larabug', []),
-        ));
+        // channel never builds one, and switched off without keys to send with.
+        $this->app->singleton(LogBuffer::class, function ($app): LogBuffer {
+            $config = $app['config']->get('larabug', []);
+
+            if (! $this->hasCredentials()) {
+                $config['logs']['enabled'] = false;
+            }
+
+            return new LogBuffer($app[Client::class], $config);
+        });
 
         $this->app->singleton(DeprecationBuffer::class, fn ($app): DeprecationBuffer => new DeprecationBuffer(
             $app[LogBuffer::class],

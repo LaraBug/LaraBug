@@ -83,6 +83,53 @@ class TestCase extends \Orchestra\Testbench\TestCase
      * @param Application $app
      * @return array<int, class-string>
      */
+    /**
+     * Keys to send with, set before the provider registers: without them the
+     * package collects nothing and sends nothing.
+     */
+    protected function resolveApplicationConfiguration($app)
+    {
+        parent::resolveApplicationConfiguration($app);
+
+        $app['config']->set('larabug.login_key', 'login-key');
+        $app['config']->set('larabug.project_key', 'project-key');
+    }
+
+    /**
+     * The listeners this package registered for an event, told apart from the
+     * framework's own by the class they belong to.
+     *
+     * @return array<int, string>
+     */
+    protected function ourListeners(string $event): array
+    {
+        $ours = [];
+
+        foreach ($this->app['events']->getRawListeners()[$event] ?? [] as $listener) {
+            $owner = match (true) {
+                is_string($listener) => $listener,
+                is_array($listener) => is_object($listener[0]) ? $listener[0]::class : (string) $listener[0],
+                $listener instanceof Closure => ($this->closureOwner($listener)),
+                default => '',
+            };
+
+            if (str_starts_with($owner, 'LaraBug\\')) {
+                $ours[] = $owner;
+            }
+        }
+
+        return $ours;
+    }
+
+    private function closureOwner(Closure $closure): string
+    {
+        $reflection = new \ReflectionFunction($closure);
+
+        $owner = $reflection->getClosureThis() ?? $reflection->getClosureScopeClass()?->getName();
+
+        return is_object($owner) ? $owner::class : (string) $owner;
+    }
+
     protected function getPackageProviders($app): array
     {
         return [ServiceProvider::class];
