@@ -132,8 +132,32 @@ return [
     |
     | Set the sleep time between duplicate exceptions. This value is in seconds, default: 60 seconds (1 minute)
     |
+    | The first occurrence of an exception is sent at once. Repeats of it in
+    | the same process within this window are counted, not sent, and the
+    | count goes out as `repeats` on the next report of that exception, or at
+    | the end of the request, job or process. Counted in memory, never in your
+    | cache: under PHP-FPM a request rolls up its own repeats, a queue worker
+    | or an Octane worker rolls them up across jobs and requests.
+    |
     */
     'sleep' => 60,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Exception sampling
+    |--------------------------------------------------------------------------
+    |
+    | The share of the exceptions Laravel's exception handler reports that is
+    | sent, between 0 and 1. Below 1, every report sent carries its
+    | `sample_rate`, so LaraBug can count what was left out. An exception the
+    | application hands to LaraBug itself, through LaraBug::handle(), is never
+    | sampled out.
+    | Default: 1.0 (every exception)
+    |
+    */
+    'exceptions' => [
+        'sample_rate' => env('LB_EXCEPTIONS_SAMPLE_RATE', 1.0),
+    ],
 
     /*
     |--------------------------------------------------------------------------

@@ -37,11 +37,13 @@ use LaraBug\Logger\DeprecationBuffer;
 use LaraBug\Logger\LaraBugLogHandler;
 use LaraBug\Queue\JobEventSubscriber;
 use Illuminate\Foundation\AliasLoader;
+use Illuminate\Queue\Events\JobFailed;
 use LaraBug\Requests\RequestListeners;
 use LaraBug\Commands\QueueDepthCommand;
 use LaraBug\Livewire\LivewireListeners;
 use Illuminate\Console\Scheduling\Event;
 use LaraBug\Console\ScheduledTaskBuffer;
+use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Queue\Events\WorkerStopping;
 use LaraBug\Console\ScheduledTaskListeners;
@@ -159,6 +161,8 @@ class ServiceProvider extends BaseServiceProvider
         });
 
         $this->registerDeprecationFlushes();
+
+        $this->registerRepeatFlushes();
 
         $this->registerLivewireListeners();
 
@@ -509,6 +513,38 @@ class ServiceProvider extends BaseServiceProvider
     }
 
     /**
+     * Send the repeats of an exception the sleep window held back: all of them
+     * once the process is done with them, and in a process that outlives its
+     * requests and jobs only those whose window has passed, so the rest keep
+     * rolling up. Each listener costs a static check when nothing is held. A
+     * process that ends without any of these, a fatal error for one, sends
+     * them from the shutdown function the first repeat held back registers.
+     */
+    protected function registerRepeatFlushes(): void
+    {
+        $flush = function (bool $onlyOnesPastTheirWindow) {
+            if (LaraBug::hasHeldBackRepeats() && $this->app->resolved('larabug')) {
+                $this->app['larabug']->flushHeldBackRepeats($onlyOnesPastTheirWindow);
+            }
+        };
+
+        $this->app->terminating(fn () => $flush($this->processOutlivesTheRequest()));
+
+        $this->app['events']->listen([JobProcessed::class, JobFailed::class, Looping::class], fn () => $flush(true));
+        $this->app['events']->listen(WorkerStopping::class, fn () => $flush(false));
+    }
+
+    /**
+     * Under Octane one process serves many requests. Under PHP-FPM, and for a
+     * command, the process is done with its memory once the request or the
+     * command ends.
+     */
+    protected function processOutlivesTheRequest(): bool
+    {
+        return (bool) ($_SERVER['LARAVEL_OCTANE'] ?? $_ENV['LARAVEL_OCTANE'] ?? getenv('LARAVEL_OCTANE'));
+    }
+
+    /**
      * Listen to Livewire's lifecycle, in the applications that have Livewire.
      *
      * Livewire is not a dependency of this package and most applications using
@@ -573,8 +609,15 @@ class ServiceProvider extends BaseServiceProvider
                 // Deliberately not returning handle()'s value. A reportable
                 // callback that returns false stops the exception reaching the
                 // application's own logging, and handle() returns false for
-                // everything it skips.
-                $this->app['larabug']->handle($exception);
+                // everything it skips. The one way in that is sampled, by
+                // `exceptions.sample_rate`: what the application reports
+                // itself through handle() is always sent. An instance of the
+                // application's own bound as `larabug` is handed it as before.
+                $laraBug = $this->app['larabug'];
+
+                method_exists($laraBug, 'handleReported')
+                    ? $laraBug->handleReported($exception)
+                    : $laraBug->handle($exception);
             });
         });
     }

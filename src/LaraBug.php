@@ -42,6 +42,16 @@ class LaraBug
 
     private static int $maxSleeping = 1000;
 
+    /** @var array<string, array{count: int, report: array<string, mixed>|null}> Exception key => repeats held back by the sleep window, oldest first. */
+    private static array $heldBack = [];
+
+    private static int $maxHeldBackReports = 50;
+
+    private static bool $flushesOnShutdown = false;
+
+    /** Set while the exception handler's capture, which is sampled, runs. */
+    private static bool $sampled = false;
+
     public function __construct(Client $client)
     {
         $this->client = $client;
@@ -102,16 +112,6 @@ class LaraBug
                 return false;
             }
 
-            if ($this->isSleepingException($data)) {
-                return false;
-            }
-
-            // The request being served, if there is one, learns that it threw.
-            // Read from the container rather than injected: this class is
-            // resolved in applications with request monitoring switched off,
-            // where the monitor is never bound at all.
-            $this->tellTheRequestMonitor();
-
             if ($fileType == 'javascript') {
                 $data['fullUrl'] = $customData['url'];
                 $data['file'] = $customData['file'];
@@ -133,6 +133,11 @@ class LaraBug
                 $data['frames'] = [];
             }
 
+            // Taken once a browser error's own file, line and stack are in, and
+            // the same for the check and for the window it starts. They used
+            // to be taken before and after, so a browser error never slept.
+            $key = $this->createExceptionString($data);
+
             // A browser error arrives wrapped in an ErrorException made up for
             // it, which says nothing about the error a code or a fingerprint
             // could be taken from, so only a PHP exception is given them. A
@@ -140,6 +145,33 @@ class LaraBug
             // negotiated.
             if ($fileType !== 'javascript') {
                 $data = [...$data, ...ExceptionGrouping::fields($exception)];
+            }
+
+            $sampleRate = $this->sampleRateOfThisCapture();
+
+            // A repeat within the sleep window is counted rather than sent,
+            // and the count goes out with the next report of it, or at the end
+            // of the request, job or process.
+            if ($this->isSleeping($key)) {
+                $this->holdBack($key, $data, $occurredAt, $sampleRate);
+
+                return false;
+            }
+
+            // The request being served, if there is one, learns that it threw.
+            // Read from the container rather than injected: this class is
+            // resolved in applications with request monitoring switched off,
+            // where the monitor is never bound at all.
+            $this->tellTheRequestMonitor();
+
+            $repeats = 1 + $this->takeHeldBack($key);
+
+            if ($repeats > 1) {
+                $data['repeats'] = $repeats;
+            }
+
+            if ($sampleRate !== null) {
+                $data['sample_rate'] = $sampleRate;
             }
 
             $rawResponse = $this->logError($data, $occurredAt);
@@ -154,9 +186,7 @@ class LaraBug
                 $this->setLastExceptionId($response->id);
             }
 
-            if (config('larabug.sleep') !== 0) {
-                $this->addExceptionToSleep($data);
-            }
+            $this->sleep($key);
 
             return $response;
         } catch (Throwable $inner) {
@@ -470,18 +500,24 @@ class LaraBug
     public function isSleepingException(array $data): bool
     {
         try {
-            $sleep = (int) config('larabug.sleep', 0);
-
-            if ($sleep <= 0) {
-                return false;
-            }
-
-            $key = $this->createExceptionString($data);
-
-            return (self::$sleepingUntil[$key] ?? 0) > Carbon::now()->getTimestamp();
+            return $this->isSleeping($this->createExceptionString($data));
         } catch (Throwable) {
             return false;
         }
+    }
+
+    private function isSleeping(string $key): bool
+    {
+        if ($this->sleepSeconds() <= 0) {
+            return false;
+        }
+
+        return (self::$sleepingUntil[$key] ?? 0) > Carbon::now()->getTimestamp();
+    }
+
+    private function sleepSeconds(): int
+    {
+        return (int) config('larabug.sleep', 0);
     }
 
     private function createExceptionString(array $data): string
@@ -552,34 +588,197 @@ class LaraBug
 
     /**
      * Remember for this process that the exception was just reported, so a
-     * repeat within `sleep` seconds is not sent again. Kept in memory, never in
-     * the application's cache: across processes, the server groups repeats.
-     * Capped, so a long lived worker that sees endless distinct exceptions
-     * forgets the oldest rather than growing.
+     * repeat within `sleep` seconds is counted rather than sent. Kept in
+     * memory, never in the application's cache: across processes, the server
+     * groups repeats. Capped, so a long lived worker that sees endless
+     * distinct exceptions forgets the oldest rather than growing.
      */
     public function addExceptionToSleep(array $data): bool
     {
         try {
-            $sleep = (int) config('larabug.sleep', 0);
-
-            if ($sleep <= 0) {
-                return false;
-            }
-
-            $key = $this->createExceptionString($data);
-
-            unset(self::$sleepingUntil[$key]);
-
-            self::$sleepingUntil[$key] = Carbon::now()->getTimestamp() + $sleep;
-
-            if (count(self::$sleepingUntil) > self::$maxSleeping) {
-                array_shift(self::$sleepingUntil);
-            }
-
-            return true;
+            return $this->sleep($this->createExceptionString($data));
         } catch (Throwable) {
             return false;
         }
+    }
+
+    private function sleep(string $key): bool
+    {
+        $seconds = $this->sleepSeconds();
+
+        if ($seconds <= 0) {
+            return false;
+        }
+
+        unset(self::$sleepingUntil[$key]);
+
+        self::$sleepingUntil[$key] = Carbon::now()->getTimestamp() + $seconds;
+
+        if (count(self::$sleepingUntil) > self::$maxSleeping) {
+            array_shift(self::$sleepingUntil);
+        }
+
+        return true;
+    }
+
+    /**
+     * Count a repeat held back by the sleep window. The first one held back is
+     * kept whole, so the count can be sent on its own at the end of the
+     * process when the exception does not come round again. Only for so many
+     * exceptions at a time: a report is the size of its stack trace, and past
+     * that the count waits for the next report of the exception instead.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function holdBack(string $key, array $data, string $occurredAt, ?float $sampleRate): void
+    {
+        $held = self::$heldBack[$key] ?? ['count' => 0, 'report' => null];
+
+        $held['count']++;
+
+        $keptWhole = count(array_filter(self::$heldBack, fn (array $entry) => $entry['report'] !== null));
+
+        if ($held['report'] === null && $keptWhole < self::$maxHeldBackReports) {
+            $held['report'] = [
+                'exception' => $data,
+                'user' => $this->getUser(),
+                'occurred_at' => $occurredAt,
+                'sample_rate' => $sampleRate,
+            ];
+        }
+
+        unset(self::$heldBack[$key]);
+
+        self::$heldBack[$key] = $held;
+
+        if (! self::$flushesOnShutdown) {
+            self::$flushesOnShutdown = true;
+
+            register_shutdown_function(fn () => $this->flushHeldBackRepeats());
+        }
+
+        if (count(self::$heldBack) > self::$maxSleeping) {
+            array_shift(self::$heldBack);
+        }
+    }
+
+    /**
+     * How many repeats of the exception were held back, now that a report of
+     * it is going out and carries them.
+     */
+    private function takeHeldBack(string $key): int
+    {
+        $count = self::$heldBack[$key]['count'] ?? 0;
+
+        unset(self::$heldBack[$key]);
+
+        return $count;
+    }
+
+    /**
+     * Send the repeats held back by the sleep window, each exception as one
+     * report whose `repeats` is how many occurrences it stands for. With
+     * $onlyOnesPastTheirWindow, a process that outlives the request (Octane,
+     * a queue worker) keeps rolling up those still inside it. Never throws.
+     */
+    public function flushHeldBackRepeats(bool $onlyOnesPastTheirWindow = false): void
+    {
+        if (self::$heldBack === [] || self::$capturing) {
+            return;
+        }
+
+        self::$capturing = true;
+
+        try {
+            $now = Carbon::now()->getTimestamp();
+
+            foreach (self::$heldBack as $key => $held) {
+                if ($onlyOnesPastTheirWindow && (self::$sleepingUntil[$key] ?? 0) > $now) {
+                    continue;
+                }
+
+                unset(self::$heldBack[$key]);
+
+                if ($held['report'] === null) {
+                    continue;
+                }
+
+                $exception = [...$held['report']['exception'], 'repeats' => $held['count']];
+
+                if ($held['report']['sample_rate'] !== null) {
+                    $exception['sample_rate'] = $held['report']['sample_rate'];
+                }
+
+                if (! LimitBackoff::allows(LimitBackoff::ISSUES)) {
+                    continue;
+                }
+
+                $response = $this->client->report([
+                    'exception' => $exception,
+                    'user' => $held['report']['user'],
+                    'occurred_at' => $held['report']['occurred_at'],
+                ]);
+
+                LimitBackoff::record($response, LimitBackoff::ISSUES);
+            }
+        } catch (Throwable) {
+            //
+        } finally {
+            self::$capturing = false;
+        }
+    }
+
+    public static function hasHeldBackRepeats(): bool
+    {
+        return self::$heldBack !== [];
+    }
+
+    /**
+     * The exception handler's way in, where handle() is the application's
+     * own. Only this one is sampled: an exception the application hands to
+     * LaraBug itself is always sent.
+     *
+     * @internal Called by the reportable callback the service provider registers.
+     */
+    public function handleReported(Throwable $exception): mixed
+    {
+        $rate = $this->configuredSampleRate();
+
+        if ($rate <= 0.0) {
+            return false;
+        }
+
+        if ($rate < 1.0 && mt_rand() / mt_getrandmax() >= $rate) {
+            return false;
+        }
+
+        self::$sampled = true;
+
+        try {
+            return $this->handle($exception);
+        } finally {
+            self::$sampled = false;
+        }
+    }
+
+    /**
+     * The rate this capture was sampled at, null when it was not sampled: an
+     * explicit report, or a rate of 1, which the server takes as the default.
+     */
+    private function sampleRateOfThisCapture(): ?float
+    {
+        if (! self::$sampled) {
+            return null;
+        }
+
+        $rate = $this->configuredSampleRate();
+
+        return $rate < 1.0 ? $rate : null;
+    }
+
+    private function configuredSampleRate(): float
+    {
+        return max(0.0, min(1.0, (float) config('larabug.exceptions.sample_rate', 1.0)));
     }
 
     /**
@@ -588,5 +787,7 @@ class LaraBug
     public static function forgetSleepingExceptions(): void
     {
         self::$sleepingUntil = [];
+        self::$heldBack = [];
+        self::$sampled = false;
     }
 }

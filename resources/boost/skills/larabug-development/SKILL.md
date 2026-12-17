@@ -107,7 +107,8 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 ### Suppressing noise
 
 - `larabug.except` lists exception classes that are never sent. `NotFoundHttpException` is there by default.
-- `larabug.sleep` (seconds) suppresses a repeat of the same exception within the process, so a hot loop in a worker reports once a minute rather than ten thousand times. It is kept in memory, never in the cache, so under PHP-FPM it holds per request.
+- `larabug.sleep` (seconds) rolls up repeats of the same exception within the process: the first is sent at once, the rest are counted and sent as one report with `repeats`, so a hot loop in a worker reports once a minute rather than ten thousand times. It is kept in memory, never in the cache, so under PHP-FPM it holds per request.
+- `LB_EXCEPTIONS_SAMPLE_RATE` (0 to 1, default 1) samples what Laravel's exception handler reports. `LaraBug::handle()` is never sampled, so report an exception that must always arrive yourself. Do not lower it unless you were asked to.
 
 ### Identifying the user
 
