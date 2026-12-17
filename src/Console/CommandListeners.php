@@ -99,17 +99,22 @@ class CommandListeners
             // the same as a queued job.
             TraceContext::reset();
 
+            // Taken once, for both the command's duration and the offsets of
+            // what it does. The run used to take its own a moment earlier, so
+            // a call at the very end could start after the command had ended.
+            $start = microtime(true);
+
             $this->stack[] = [
                 'tracked' => true,
                 'mail' => $mail,
                 'run' => $this->neverARun($command)
                     ? $this->runListeners->openWithoutRecording()
-                    : $this->runListeners->open(),
+                    : $this->runListeners->open($start),
                 'command' => $command,
                 'trace_id' => TraceContext::id(),
                 'parent_trace_id' => TraceContext::parentId() ?? '',
                 'started_at' => gmdate('Y-m-d H:i:s'),
-                'start' => microtime(true),
+                'start' => $start,
             ];
         });
     }

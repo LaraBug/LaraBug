@@ -7,7 +7,6 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use LaraBug\Http\Compression;
-use LaraBug\Http\RetryBuffer;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Client as GuzzleClient;
 use PHPUnit\Framework\Attributes\Test;
@@ -25,32 +24,45 @@ class CompressionTest extends TestCase
 
         config([
             'larabug.server' => 'https://larabug.test/api/log',
-            'larabug.retry_buffer.enabled' => false,
         ]);
     }
 
     #[Test]
-    public function nothing_is_compressed_until_the_server_says_it_reads_gzip()
+    public function a_body_is_compressed_from_the_first_send()
     {
-        $client = $this->client([$this->newServer(200), $this->newServer(200)]);
+        $client = $this->client([$this->newServer(200)]);
 
         $client->reportRequests($this->records());
-        $client->reportRequests($this->records());
 
-        $this->assertFalse($this->sent[0]['request']->hasHeader('Content-Encoding'));
-        $this->assertSame($this->recordsJson(), (string) $this->sent[0]['request']->getBody());
-
-        $this->assertSame('gzip', $this->sent[1]['request']->getHeaderLine('Content-Encoding'));
-        $this->assertSame($this->recordsJson(), gzdecode((string) $this->sent[1]['request']->getBody()));
-        $this->assertSame('application/json', $this->sent[1]['request']->getHeaderLine('Content-Type'));
+        $this->assertSame('gzip', $this->sent[0]['request']->getHeaderLine('Content-Encoding'));
+        $this->assertSame($this->recordsJson(), gzdecode((string) $this->sent[0]['request']->getBody()));
+        $this->assertSame('application/json', $this->sent[0]['request']->getHeaderLine('Content-Type'));
     }
 
     #[Test]
-    public function what_the_server_said_outlives_the_process()
+    public function a_server_from_before_compression_costs_one_extra_send_per_process()
     {
-        $this->client([$this->newServer(200)])->reportRequests($this->records());
+        $client = $this->client([new Response(404), new Response(200), new Response(200), new Response(200)]);
 
-        $this->forgetWhatThisProcessKnows();
+        foreach (range(1, 3) as $send) {
+            $client->reportRequests($this->records());
+        }
+
+        $this->assertCount(4, $this->sent);
+        $this->assertSame('gzip', $this->sent[0]['request']->getHeaderLine('Content-Encoding'));
+
+        foreach (array_slice($this->sent, 1) as $sent) {
+            $this->assertFalse($sent['request']->hasHeader('Content-Encoding'));
+            $this->assertSame($this->recordsJson(), (string) $sent['request']->getBody());
+        }
+    }
+
+    #[Test]
+    public function what_the_server_said_does_not_outlive_the_process()
+    {
+        $this->client([new Response(404), new Response(200)])->reportRequests($this->records());
+
+        Compression::reset();
 
         $this->sent = [];
         $this->client([$this->newServer(200)])->reportRequests($this->records());
@@ -59,19 +71,16 @@ class CompressionTest extends TestCase
     }
 
     #[Test]
-    public function a_server_from_before_compression_is_never_sent_gzip()
+    public function a_server_that_says_it_reads_gzip_again_is_sent_gzip_again()
     {
-        $client = $this->client([new Response(200), new Response(200), new Response(200)]);
+        $client = $this->client([new Response(404), new Response(200), $this->newServer(200), $this->newServer(200)]);
 
-        foreach (range(1, 3) as $send) {
-            $client->reportRequests($this->records());
-        }
+        $client->reportRequests($this->records());
+        $client->reportRequests($this->records());
+        $client->reportRequests($this->records());
 
-        $this->assertCount(3, $this->sent);
-
-        foreach ($this->sent as $sent) {
-            $this->assertFalse($sent['request']->hasHeader('Content-Encoding'));
-        }
+        $this->assertFalse($this->sent[2]['request']->hasHeader('Content-Encoding'));
+        $this->assertSame('gzip', $this->sent[3]['request']->getHeaderLine('Content-Encoding'));
     }
 
     #[Test]
@@ -136,9 +145,6 @@ class CompressionTest extends TestCase
 
         $client->reportRequests($this->records());
         $client->reportRequests($this->records());
-
-        $this->forgetWhatThisProcessKnows();
-
         $client->reportRequests($this->records());
 
         $this->assertCount(4, $this->sent);
@@ -201,18 +207,6 @@ class CompressionTest extends TestCase
     }
 
     #[Test]
-    public function the_retry_buffer_flush_is_compressed_too()
-    {
-        $client = $this->client([$this->newServer(200), $this->newServer(200)]);
-
-        $client->reportRequests($this->records());
-        $client->resend($this->recordsJson());
-
-        $this->assertSame('gzip', $this->sent[1]['request']->getHeaderLine('Content-Encoding'));
-        $this->assertSame($this->recordsJson(), gzdecode((string) $this->sent[1]['request']->getBody()));
-    }
-
-    #[Test]
     public function a_body_that_cannot_be_encoded_is_dropped_without_a_send()
     {
         $client = $this->client([$this->newServer(200)]);
@@ -248,12 +242,6 @@ class CompressionTest extends TestCase
             'requests' => $this->records(),
             'count' => 50,
         ]);
-    }
-
-    protected function forgetWhatThisProcessKnows(): void
-    {
-        Compression::reset("{$this->retryBufferPath}-accepts-gzip");
-        RetryBuffer::reset();
     }
 
     /**

@@ -84,28 +84,35 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 
 An exception's own fingerprint wins over the callback. A callback or a `larabugFingerprint()` that throws never stops the report: the exception is then sent without a fingerprint.
 
-## Retry buffer
+## Nothing kept in your application
 
-When the LaraBug server answers with a 5xx or cannot be reached (a deploy, maintenance mode, an outage), the SDK keeps what it was sending on local disk instead of dropping it. Kept events go out again, oldest first, on the next send that succeeds and from `php artisan larabug:flush`. The package schedules that command every minute while something is waiting, so it only needs `schedule:run`. A flush holds a lock, so two processes never send the same event, and it stops at the first server error. A `Retry-After` header on a 5xx is honoured for up to 10 minutes, and a server that cannot be reached holds sends for 30 seconds, so only the first request pays the timeout.
+The SDK keeps nothing in your application: no files on disk, nothing in the system's temporary directory, and no entries in your cache, whatever the driver. Everything it needs to remember lives in the memory of the PHP process, capped in size, and goes when the process ends. Under PHP-FPM that is the end of each request. In a queue worker or under Octane it lasts as long as the worker.
 
-A send holds its worker until the server has answered, so a slow server is treated like one that cannot be reached: an answer that takes 2 seconds or longer (`LB_RETRY_BUFFER_SLOW_ANSWER`, 0 to switch it off) also holds sends for 30 seconds. When that time is up, one process finds out whether the server is back while the others keep their events in the buffer, so a server in trouble costs one worker at a time and never the whole pool.
+What that means in practice:
 
-A 4xx is never kept, since it will not get better. A 429 or 402 is handled by the backoff as before. CVE scans and queue depth samples are never kept either. Only the payload that would have been sent is written, after the data filters ran, and never your login key. Nothing the buffer does can throw into your application: if it cannot write, the event is lost as it was before.
+- **An outage.** When the LaraBug server answers with a 5xx or cannot be reached, a batch of logs or queue jobs is retried within the process (`LB_LOGS_MAX_RETRIES` and `LB_MAX_RETRIES`, 3 attempts by default) and then dropped. Exceptions and the other telemetry are sent once. Nothing is kept to send later, so what is reported during an outage is lost.
+- **A server in trouble.** A send holds its worker until the server has answered. After a send that got no answer, or one that took 2 seconds or longer (`LB_SLOW_ANSWER`, 0 to switch it off), the process sends nothing for 30 seconds, and after a 5xx with a `Retry-After` header for as long as it asks, up to 10 minutes. Under PHP-FPM that holds for the rest of the request only.
+- **Limits.** A 402 or 429 from the server holds that stream back for the window it asks for, in memory, as before.
+- **Repeats.** The first occurrence of an exception is sent at once. Repeats of it within `larabug.sleep` (60 seconds) in the same process are counted rather than sent, and the count goes out as `repeats` on the next report of that exception, or at the end of the request, the job or the process. Under PHP-FPM a request rolls up its own repeats, a queue worker or an Octane worker rolls them up across jobs and requests. The EXPLAIN interval (`LB_QUERY_EXPLAIN_INTERVAL`) holds per process, and a deprecation is counted per process and sent with its count. Across processes, the server groups what arrives.
+- **Sampling.** `LB_EXCEPTIONS_SAMPLE_RATE` (between 0 and 1, default 1) sends that share of the exceptions Laravel's exception handler reports, and each report sent below 1 carries its `sample_rate`, so LaraBug can count what was left out. An exception you report yourself with `LaraBug::handle()` is always sent.
+- **CVE scans** need no scheduler and no stored state. With `LB_CVE_TRIGGER=request` or `both` (the default), the lockfiles are sent after every `composer install` or `composer update` (which runs `package:discover`; without keys or a network it does nothing and never fails the install), and whenever the LaraBug server asks for them in an answer, which it does once it has had none from the project for a day. Those go once per process, after the response, never while the request is served. `both` also schedules `larabug:scan` (daily by default), and `schedule` uses that alone.
+- **Scheduled commands** (`larabug:queue-depth` every minute, `larabug:scan` daily) run on every server, without `onOneServer` or `withoutOverlapping`, whose mutexes live in your cache.
+- **The JavaScript report endpoint** is limited by the LaraBug server. To also put Laravel's throttle in front of it, which keeps its counters in your cache, set `LB_REPORT_THROTTLE=60,1`.
+
+Earlier versions did keep things: a retry buffer and two small state files in `storage/larabug`, and entries in your cache. They are removed after the next `composer install` or `composer update` (which runs `package:discover`), and by hand with:
 
 ```
-LB_RETRY_BUFFER_ENABLED=true
-LB_RETRY_BUFFER_PATH=/path/on/local/disk
-LB_RETRY_BUFFER_MAX_EVENTS=500
-LB_RETRY_BUFFER_MAX_BYTES=5242880
-LB_RETRY_BUFFER_MAX_AGE=86400
-LB_RETRY_BUFFER_SLOW_ANSWER=2
+php artisan larabug:prune --dry-run   # list what would be removed
+php artisan larabug:prune
 ```
 
-The path defaults to `storage/larabug/retry-buffer` and the age is in seconds. Past the age bound an event is dropped. Past the count or size bound the oldest telemetry goes first, and exceptions only once no telemetry is left. Every server keeps its own buffer, so the path has to be writable by both the web server and the user the scheduler runs as.
+That removes `storage/larabug` with everything in it, the files the retry buffer named in an `LB_RETRY_BUFFER_PATH` that pointed elsewhere (and nothing else there), and those cache entries that are provably LaraBug's: the CVE check's entries, whose file names are known, and the exception sleep markers, whose value is their own key and whose file is named after that key's sha1. Other entries earlier versions put in the cache (EXPLAIN claims, deprecation counters) cannot be told apart from your own, so they are left to expire. With the `file` driver, Laravel removes an expired entry when it is read again, and `php artisan cache:clear` removes them all.
+
+The retry buffer settings (`LB_RETRY_BUFFER_ENABLED`, `LB_RETRY_BUFFER_PATH`, `LB_RETRY_BUFFER_MAX_EVENTS`, `LB_RETRY_BUFFER_MAX_BYTES`, `LB_RETRY_BUFFER_MAX_AGE`, `LB_RETRY_BUFFER_SCHEDULE`) are deprecated: accepted and ignored, apart from the path the cleanup looks in. `LB_RETRY_BUFFER_SLOW_ANSWER` still works and is now `LB_SLOW_ANSWER`. `LB_LOG_DEPRECATIONS_CACHE_STORE` and `LB_CVE_REQUEST_THROTTLE_HOURS` are deprecated the same way. `php artisan larabug:flush` still runs, as `larabug:prune`.
 
 ## Compression
 
-Bodies of 1 KB or more are sent gzip compressed once the LaraBug server has said it reads gzip, which it does with an `Accept-Encoding: gzip` header on its answers. A batch of telemetry shrinks to about a tenth of its size. A self hosted server that does not say so is sent every body as it is, and a compressed body the server could not read is sent once more uncompressed. What the server said is remembered in `storage/larabug/accepts-gzip`. Without the zlib extension nothing is compressed.
+Bodies of 1 KB or more are sent gzip compressed, compressed in memory. A batch of telemetry shrinks to about a tenth of its size. A self hosted server from before compression cannot read them: the body it refused is sent once more as it is, and that process sends it nothing compressed afterwards. Under PHP-FPM that is one extra request per web request, so switch compression off for such a server. Without the zlib extension nothing is compressed.
 
 ```
 LB_COMPRESS=true

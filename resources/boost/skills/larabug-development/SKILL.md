@@ -59,7 +59,6 @@ Read the config file before changing behaviour. Every key documents what it does
 | Scheduled tasks | on | `LB_TRACK_SCHEDULED_TASKS` |
 | Queries, cache calls and outgoing HTTP calls of a command or scheduled task | on | `LB_TRACK_RUN_QUERIES` |
 | Query plans for slow SELECTs | off | `LB_QUERY_EXPLAIN` |
-| Retry buffer for 5xx and unreachable server | on | `LB_RETRY_BUFFER_ENABLED`, flushed by `larabug:flush` on `schedule:run` |
 
 Every stream is collected out of the box, so an installation never looks healthy while silently reporting errors only. Each one still spends the account's event quota, so reach for its sample rate or level before switching it off, and never raise a sample rate or switch on query plans unless you were asked to.
 
@@ -108,7 +107,8 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 ### Suppressing noise
 
 - `larabug.except` lists exception classes that are never sent. `NotFoundHttpException` is there by default.
-- `larabug.sleep` (seconds) suppresses a repeat of the same exception, so a hot loop reports once a minute rather than ten thousand times.
+- `larabug.sleep` (seconds) rolls up repeats of the same exception within the process: the first is sent at once, the rest are counted and sent as one report with `repeats`, so a hot loop in a worker reports once a minute rather than ten thousand times. It is kept in memory, never in the cache, so under PHP-FPM it holds per request.
+- `LB_EXCEPTIONS_SAMPLE_RATE` (0 to 1, default 1) samples what Laravel's exception handler reports. `LaraBug::handle()` is never sampled, so report an exception that must always arrive yourself. Do not lower it unless you were asked to.
 
 ### Identifying the user
 
@@ -210,7 +210,7 @@ A slow query on a request record does not say why it was slow. With `LB_QUERY_EX
 
 It is off by default because it runs a statement of LaraBug's own against the application's database. What runs is plain `EXPLAIN` on MySQL and MariaDB, and `EXPLAIN (FORMAT JSON)` on Postgres, with the original bindings on the same connection. Never `EXPLAIN ANALYZE`, so the query itself is not executed again. Other drivers are never explained.
 
-Only a query already kept on a sampled request is considered, and only when it is a single read only SELECT (no `FOR UPDATE`, no write inside a CTE) that took at least `queries.explain.min_duration_ms` (100 by default). Each statement is explained at most once per `queries.explain.interval` seconds (3600 by default), tracked in the default cache store so the interval holds across processes. Queries inside `DB::pretend()` are skipped.
+Only a query already kept on a sampled request is considered, and only when it is a single read only SELECT (no `FOR UPDATE`, no write inside a CTE) that took at least `queries.explain.min_duration_ms` (100 by default). Each statement is explained at most once per `queries.explain.interval` seconds (3600 by default) per process, tracked in memory (under PHP-FPM, per request). Queries inside `DB::pretend()` are skipped.
 
 The EXPLAIN runs after the response has been sent, so it never delays the query or the response, and a failing one is swallowed. MariaDB caps it at one second. MySQL and Postgres run it uncapped, since neither can cap a single statement safely outside a transaction. The bindings are only used to run it: neither they nor the raw plan are sent.
 
@@ -237,7 +237,7 @@ Logs run at far higher volume than exceptions and count against the plan, so `de
 
 Laravel writes PHP and Laravel deprecations to a channel of their own (`LOG_DEPRECATIONS_CHANNEL`), which discards them unless the application names one. The package points that channel at LaraBug. If the application already sends deprecations somewhere, that destination keeps them and LaraBug is stacked next to it. `LOG_DEPRECATIONS_TRACE` works as it does in Laravel.
 
-A deprecation fires on every call, so each one is sent at most once an hour for the whole application, with the number of occurrences it stands for. The count is kept in the default cache store across requests and processes. With an `array` or `null` store each process sends its own record, so point `LB_LOG_DEPRECATIONS_CACHE_STORE` at a shared store if the default is not one. They travel with the other log lines as warnings on the `deprecations` channel and count against the same allowance. They are on whenever logs are:
+A deprecation fires on every call, so each process sends it at most once an hour, with the number of occurrences it stands for. The count is kept in memory, never in the cache, so under PHP-FPM a request sends its own record. They travel with the other log lines as warnings on the `deprecations` channel and count against the same allowance. They are on whenever logs are:
 
 ```
 LB_LOG_DEPRECATIONS=false
@@ -251,7 +251,7 @@ Scans `composer.lock` and the JavaScript lockfile against LaraBug's database and
 
 The JavaScript lockfile is the first of `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock` in the application's root. `pnpm-lock.yaml` is only read when `symfony/yaml` is installed; do not add it just for this unless you were asked to. `LB_CVE_NPM=false` scans `composer.lock` alone.
 
-`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403 and the client backs off for an hour, so leaving it on is close to free. Triggering is by request piggyback, the scheduler, or both (`LB_CVE_TRIGGER`).
+`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403, so leaving it on is close to free. With `LB_CVE_TRIGGER=both` (the default) the lockfiles are sent after every `composer install` or `composer update`, whenever the server asks for them in an answer, and from the scheduled `larabug:scan`. `request` drops the schedule, `schedule` keeps only it. Nothing about it is stored in the application.
 
 ## JavaScript errors
 
@@ -267,6 +267,7 @@ The client posts to `/larabug-api/javascript-report`, which every visitor can re
 
 - `php artisan larabug:test` sends a deliberate exception to verify credentials and connectivity. Reach for this first when reporting appears broken.
 - `php artisan larabug:scan` runs a CVE scan now.
+- `php artisan larabug:prune` removes what earlier versions of the package left in the application (`--dry-run` lists it). The package itself keeps nothing on disk or in the cache.
 - `php artisan larabug:queue-depth --show` prints the queue depth samples instead of sending them.
 
 ## Testing

@@ -9,7 +9,6 @@ use LaraBug\Http\Client;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
-use LaraBug\Http\RetryBuffer;
 use Composer\InstalledVersions;
 use LaraBug\Support\SdkVersion;
 use GuzzleHttp\Handler\MockHandler;
@@ -111,33 +110,6 @@ class SdkVersionHeaderTest extends TestCase
         $this->assertCount(1, $this->sent);
         $this->assertSame('cve_scan', json_decode((string) $this->sent[0]['request']->getBody(), true)['type']);
         $this->assertSentWithTheHeader($this->sent[0]['request']);
-    }
-
-    #[Test]
-    public function a_flushed_event_carries_the_version_that_sent_it()
-    {
-        mkdir($this->retryBufferPath, 0775, true);
-
-        file_put_contents(
-            sprintf('%s/%010d.000000-%s.json', $this->retryBufferPath, time() - 60, bin2hex(random_bytes(4))),
-            json_encode(['type' => 'logs_batch', 'logs' => [['message' => 'Kept by an older SDK']]])
-        );
-
-        $result = RetryBuffer::fromConfig()->flush($this->client());
-
-        $this->assertSame(1, $result->sent);
-        $this->assertSentWithTheHeader($this->sent[0]['request']);
-    }
-
-    #[Test]
-    public function the_buffer_keeps_the_body_and_not_the_header()
-    {
-        $this->client(new Response(503))->report(['type' => 'logs_batch', 'logs' => []]);
-
-        $kept = glob("{$this->retryBufferPath}/*.json");
-
-        $this->assertCount(1, $kept);
-        $this->assertStringNotContainsString('larabug-php/', (string) file_get_contents($kept[0]));
     }
 
     #[Test]

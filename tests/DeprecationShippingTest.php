@@ -11,7 +11,6 @@ use LaraBug\Logger\LogBuffer;
 use Illuminate\Cache\Repository;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Queue\Events\Looping;
-use Illuminate\Support\Facades\Cache;
 use LaraBug\Logger\DeprecationBuffer;
 use LaraBug\Tests\Mocks\LaraBugClient;
 use PHPUnit\Framework\Attributes\Test;
@@ -243,12 +242,12 @@ class DeprecationShippingTest extends TestCase
 
         $this->app->terminate();
 
-        $this->assertSame([1, 1], $this->counts());
+        $this->assertSame([1, 1, 4], $this->counts());
+        $this->assertSame('Old thing is deprecated', $this->records()[2]['message']);
 
         $this->deprecations()->flush();
 
         $this->assertSame([1, 1, 4], $this->counts());
-        $this->assertSame('Old thing is deprecated', $this->records()[2]['message']);
     }
 
     #[Test]
@@ -343,32 +342,6 @@ class DeprecationShippingTest extends TestCase
     }
 
     #[Test]
-    public function values_in_the_message_do_not_split_a_deprecation_across_requests()
-    {
-        $this->shareTheCache();
-
-        foreach ([1.5, 2.25, 3.125] as $value) {
-            $this->newProcess();
-
-            $this->deprecate("Implicit conversion from float {$value} to int loses precision", base_path('app/Legacy.php'), 12);
-            $this->deprecate('Implicit conversion from float 9.75 to int loses precision', base_path('app/Legacy.php'), 12);
-
-            $this->deprecations()->terminate();
-        }
-
-        $this->travel(3600)->seconds();
-
-        $this->newProcess();
-
-        $this->deprecate('Implicit conversion from float 0.5 to int loses precision', base_path('app/Legacy.php'), 12);
-
-        $this->deprecations()->terminate();
-
-        $this->assertSame([1, 6], $this->counts());
-        $this->assertSame('Implicit conversion from float 1.5 to int loses precision', $this->records()[0]['message']);
-    }
-
-    #[Test]
     public function nothing_is_sent_again_before_the_interval_has_passed()
     {
         $this->deprecate('Old thing is deprecated', base_path('app/Legacy.php'), 12);
@@ -450,79 +423,41 @@ class DeprecationShippingTest extends TestCase
     }
 
     #[Test]
-    public function a_deprecation_repeated_across_requests_is_sent_once_per_interval()
+    public function the_cache_store_setting_is_ignored_and_each_process_counts_for_itself()
     {
-        $this->shareTheCache();
-
-        $this->request(3);
-        $this->request(2);
-
-        $this->assertSame([1], $this->counts());
-
-        $this->travel(3600)->seconds();
-
-        $this->request(1);
-
-        $this->assertSame([1, 5], $this->counts());
-    }
-
-    #[Test]
-    public function a_request_that_repeats_a_deprecation_sends_one_record()
-    {
-        $this->shareTheCache();
+        config(['larabug.logs.deprecations.cache_store' => 'file']);
 
         $this->request(50);
-        $this->deprecations()->flush();
-
-        $this->assertSame([1], $this->counts());
-    }
-
-    #[Test]
-    public function a_worker_that_takes_the_lock_sends_what_requests_counted()
-    {
-        $this->shareTheCache();
-
         $this->request(2);
 
-        $this->newProcess();
-
-        foreach (range(1, 3) as $occurrence) {
-            $this->deprecate('Old thing is deprecated', base_path('app/Legacy.php'), 12);
-        }
-
-        event(new Looping('redis', 'default'));
-
-        $this->assertSame([1], $this->counts());
-
-        $this->travel(3600)->seconds();
-
-        event(new Looping('redis', 'default'));
-
-        $this->assertSame([1, 4], $this->counts());
+        $this->assertSame([1, 49, 1, 1], $this->counts());
     }
 
     #[Test]
-    public function a_stopping_worker_hands_its_count_to_the_next_record()
+    public function under_octane_a_request_leaves_the_count_for_the_interval()
     {
-        $this->shareTheCache();
+        $_SERVER['LARAVEL_OCTANE'] = 1;
 
-        $this->request(1);
+        try {
+            foreach (range(1, 2) as $request) {
+                foreach (range(1, 3) as $occurrence) {
+                    $this->deprecate('Old thing is deprecated', base_path('app/Legacy.php'), 12);
+                }
 
-        $this->newProcess();
+                $this->deprecations()->terminate();
+            }
 
-        foreach (range(1, 3) as $occurrence) {
+            $this->assertSame([1], $this->counts());
+
+            $this->travel(3600)->seconds();
+
             $this->deprecate('Old thing is deprecated', base_path('app/Legacy.php'), 12);
+            $this->deprecations()->terminate();
+
+            $this->assertSame([1, 6], $this->counts());
+        } finally {
+            unset($_SERVER['LARAVEL_OCTANE']);
         }
-
-        event(new WorkerStopping());
-
-        $this->assertSame([1], $this->counts());
-
-        $this->travel(3600)->seconds();
-
-        $this->request(1);
-
-        $this->assertSame([1, 4], $this->counts());
     }
 
     #[Test]
@@ -553,15 +488,6 @@ class DeprecationShippingTest extends TestCase
         $this->deprecations()->flush();
 
         $this->assertSame([1, 2], $this->counts());
-    }
-
-    protected function shareTheCache(): void
-    {
-        config(['larabug.logs.deprecations.cache_store' => 'file']);
-
-        Cache::store('file')->flush();
-
-        $this->beforeApplicationDestroyed(fn () => Cache::store('file')->flush());
     }
 
     /**

@@ -28,9 +28,15 @@ class RunChildren
 
     protected readonly CappedEntries $outgoing;
 
-    public function __construct(protected readonly bool $recording = true)
+    /**
+     * @param  float|null  $start  When the run began, as microtime(true). The
+     *                             command or task passes the moment its own
+     *                             duration is counted from, so no offset can
+     *                             land past the end of the run.
+     */
+    public function __construct(protected readonly bool $recording = true, ?float $start = null)
     {
-        $this->start = microtime(true);
+        $this->start = $start ?? microtime(true);
 
         // The request settings, not ones of its own: a cap on how many
         // statements one execution carries means the same thing whichever

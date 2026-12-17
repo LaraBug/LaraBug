@@ -613,14 +613,14 @@ class QueueDepthTest extends TestCase
     }
 
     #[Test]
-    public function it_is_scheduled_every_minute_on_one_server_without_overlapping()
+    public function it_is_scheduled_every_minute_without_a_mutex_in_the_applications_cache()
     {
         $events = $this->scheduledSamplers();
 
         $this->assertCount(1, $events);
         $this->assertSame('* * * * *', $events[0]->expression);
-        $this->assertTrue($events[0]->withoutOverlapping);
-        $this->assertTrue($events[0]->onOneServer);
+        $this->assertFalse($events[0]->withoutOverlapping);
+        $this->assertFalse($events[0]->onOneServer);
     }
 
     #[Test]

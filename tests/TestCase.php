@@ -3,20 +3,20 @@
 namespace LaraBug\Tests;
 
 use Closure;
+use LaraBug\LaraBug;
+use LaraBug\Http\Client;
 use LaraBug\ServiceProvider;
+use LaraBug\Cve\LockfileScan;
 use LaraBug\Http\Compression;
-use LaraBug\Http\RetryBuffer;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
-use Illuminate\Filesystem\Filesystem;
+use LaraBug\Requests\QueryExplainer;
 use Illuminate\Foundation\Application;
 use LaraBug\Support\ExceptionGrouping;
 
 class TestCase extends \Orchestra\Testbench\TestCase
 {
-    protected string $retryBufferPath;
-
     public function setUp(): void
     {
         parent::setUp();
@@ -25,7 +25,8 @@ class TestCase extends \Orchestra\Testbench\TestCase
         // 402 would otherwise mute every test that runs after it.
         LimitBackoff::clear();
 
-        RetryBuffer::reset();
+        // The pause after a server in trouble is process wide as well.
+        Client::resetPause();
 
         // The trace is process wide too, so a parent one test continued would
         // otherwise be the parent of whatever the next test reports.
@@ -35,25 +36,20 @@ class TestCase extends \Orchestra\Testbench\TestCase
         // registering it would otherwise fingerprint every report after it.
         ExceptionGrouping::fingerprintUsing(null);
 
-        // A directory of its own per test, so an event one test failed to send
-        // is never flushed by the next one, nor left in the testbench skeleton.
-        $this->retryBufferPath = sys_get_temp_dir().'/larabug-retry-buffer-'.bin2hex(random_bytes(6));
-
-        config(['larabug.retry_buffer.path' => $this->retryBufferPath]);
-
-        // What a server said about gzip outlives a request on purpose, so it
+        // What a server said about gzip, the exceptions just reported and the
+        // statements just explained are remembered for the process, so they
         // would otherwise carry from one test into the next.
-        Compression::reset("{$this->retryBufferPath}-accepts-gzip");
+        Compression::reset();
+        LaraBug::forgetSleepingExceptions();
+        QueryExplainer::forgetClaims();
+        LockfileScan::reset();
     }
 
     protected function tearDown(): void
     {
         $this->discardBufferedLogLines();
 
-        (new Filesystem())->deleteDirectory($this->retryBufferPath);
-        @unlink("{$this->retryBufferPath}-accepts-gzip");
-
-        RetryBuffer::reset();
+        Client::resetPause();
 
         parent::tearDown();
     }

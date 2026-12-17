@@ -22,7 +22,7 @@ jobs:
         php: [ 8.4, 8.3, 8.2 ]
         laravel: [ 13.*, 12.*, 11.* ]
         dependency-version: [ prefer-lowest, prefer-stable ]
-        guzzle: [ '^8.0', '^7.8' ]
+        guzzle: [ '^8.8.1', '^7.19.1' ]
         include:
           - laravel: 13.*
             testbench: 11.*
@@ -42,9 +42,9 @@ jobs:
           # Laravel 11 and 12 cap Guzzle at 7. Laravel 13 allows 8, and a new
           # Laravel 13 application ships with it.
           - laravel: 12.*
-            guzzle: '^8.0'
+            guzzle: '^8.8.1'
           - laravel: 11.*
-            guzzle: '^8.0'
+            guzzle: '^8.8.1'
 
     name: P${{ matrix.php }} - L${{ matrix.laravel }} - G${{ matrix.guzzle }} - ${{ matrix.dependency-version }}
 
