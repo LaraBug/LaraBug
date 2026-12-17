@@ -8,6 +8,10 @@ use Illuminate\Foundation\Bus\PendingDispatch;
 /**
  * Registers ->track() macros on PendingDispatch (which PendingClosureDispatch
  * inherits from) and PendingChain.
+ *
+ * @deprecated Has no effect: every job is tracked while `jobs.track_jobs` is on,
+ *             and a job is left out with `jobs.ignore_jobs`. Kept so existing
+ *             code keeps working; removed in 5.0.
  */
 class DispatchMacros
 {
