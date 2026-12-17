@@ -5,12 +5,15 @@ namespace LaraBug\Tests;
 use Closure;
 use LaraBug\LaraBug;
 use LaraBug\Http\Client;
+use LaraBug\Http\AskedSends;
 use LaraBug\ServiceProvider;
 use LaraBug\Cve\LockfileScan;
 use LaraBug\Http\Compression;
 use LaraBug\Logger\LogBuffer;
+use LaraBug\Support\Leftovers;
 use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
+use LaraBug\Queue\QueueDepthReport;
 use LaraBug\Requests\QueryExplainer;
 use Illuminate\Foundation\Application;
 use LaraBug\Support\ExceptionGrouping;
@@ -46,6 +49,9 @@ class TestCase extends \Orchestra\Testbench\TestCase
         LaraBug::forgetSleepingExceptions();
         QueryExplainer::forgetClaims();
         LockfileScan::reset();
+        Leftovers::forgetTheLook();
+        AskedSends::reset();
+        QueueDepthReport::reset();
     }
 
     protected function tearDown(): void

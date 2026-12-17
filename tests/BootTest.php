@@ -7,8 +7,10 @@ use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\Blade;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
+use Orchestra\Testbench\Attributes\DefineEnvironment;
 
 class BootTest extends TestCase
 {
@@ -21,25 +23,132 @@ class BootTest extends TestCase
     }
 
     #[Test]
-    public function the_commands_are_scheduled_once_the_schedule_is_asked_for()
+    public function nothing_is_added_to_the_schedule_by_default()
+    {
+        $this->assertSame([], $this->scheduledCommands());
+
+        Artisan::call('schedule:list');
+
+        $this->assertStringNotContainsStringIgnoringCase('larabug', Artisan::output());
+    }
+
+    #[Test]
+    #[DefineEnvironment('scanOnTheSchedule')]
+    public function the_schedule_trigger_brings_the_scan_back()
+    {
+        $this->assertSame(['larabug:scan'], $this->scheduledCommands());
+
+        Artisan::call('schedule:list');
+
+        $this->assertStringContainsString('larabug:scan', Artisan::output());
+    }
+
+    #[Test]
+    #[DefineEnvironment('aConfigPublishedBefore441')]
+    public function a_config_published_before_4_4_1_adds_nothing_to_the_schedule()
+    {
+        $this->assertSame([], $this->scheduledCommands());
+
+        Artisan::call('schedule:list');
+
+        $this->assertStringNotContainsStringIgnoringCase('larabug', Artisan::output());
+    }
+
+    #[Test]
+    #[DefineEnvironment('scheduledInAConfigPublishedBefore441')]
+    public function the_queue_depth_is_never_scheduled_and_nothing_cleans_up_after_the_package()
+    {
+        $this->assertSame(['larabug:scan'], $this->scheduledCommands());
+    }
+
+    #[Test]
+    #[DefineEnvironment('scheduledNextToTheRequestTrigger')]
+    public function the_scheduled_setting_brings_the_scan_back_next_to_the_request_trigger()
+    {
+        $this->assertSame(['larabug:scan'], $this->scheduledCommands());
+    }
+
+    #[Test]
+    #[DefineEnvironment('scheduledInAConfigPublishedBefore441')]
+    public function the_scheduled_setting_brings_the_scan_back_with_the_old_both_trigger()
+    {
+        $this->assertSame(['larabug:scan'], $this->scheduledCommands());
+
+        Artisan::call('schedule:list');
+
+        $this->assertStringContainsString('larabug:scan', Artisan::output());
+    }
+
+    #[Test]
+    #[DefineEnvironment('scanOnTheScheduleWithScanningOff')]
+    public function nothing_is_scheduled_with_cve_scanning_off()
+    {
+        $this->assertSame([], $this->scheduledCommands());
+    }
+
+    protected function scanOnTheSchedule($app): void
+    {
+        $app['config']->set('larabug.cve.trigger', 'schedule');
+    }
+
+    /**
+     * mergeConfigFrom() only merges the top level, so a published `cve` or
+     * `jobs` section replaces the package's whole section: no `scheduled`.
+     */
+    protected function aConfigPublishedBefore441($app): void
+    {
+        $app['config']->set('larabug.cve', [
+            'enabled' => true,
+            'npm' => true,
+            'trigger' => 'both',
+            'schedule' => 'daily',
+            'request_throttle_hours' => 24,
+            'include_dev' => false,
+            'lock_path' => null,
+            'environment' => null,
+        ]);
+
+        $app['config']->set('larabug.jobs.track_jobs', true);
+        $app['config']->set('larabug.jobs.depth', ['enabled' => true, 'queues' => null]);
+        $app['config']->set('larabug.retry_buffer', ['enabled' => true, 'schedule' => true]);
+    }
+
+    protected function scheduledNextToTheRequestTrigger($app): void
+    {
+        $app['config']->set('larabug.cve.trigger', 'request');
+        $app['config']->set('larabug.cve.scheduled', true);
+    }
+
+    protected function scheduledInAConfigPublishedBefore441($app): void
+    {
+        $this->aConfigPublishedBefore441($app);
+
+        $app['config']->set('larabug.cve.scheduled', 'true');
+    }
+
+    protected function scanOnTheScheduleWithScanningOff($app): void
+    {
+        $app['config']->set('larabug.cve.enabled', false);
+        $app['config']->set('larabug.cve.trigger', 'schedule');
+        $app['config']->set('larabug.cve.scheduled', true);
+    }
+
+    /**
+     * The package's commands on the schedule, by name.
+     *
+     * @return array<int, string>
+     */
+    protected function scheduledCommands(): array
     {
         $commands = array_map(
-            fn (Event $event) => $event->command,
+            fn (Event $event) => (string) $event->command,
             $this->app->make(Schedule::class)->events()
         );
 
-        foreach (['larabug:queue-depth', 'larabug:scan'] as $command) {
-            $this->assertCount(
-                1,
-                array_filter($commands, fn (?string $scheduled) => str_ends_with((string) $scheduled, $command)),
-                "{$command} is scheduled once"
-            );
-        }
-
-        $this->assertSame([], array_filter(
-            $commands,
-            fn (?string $scheduled) => str_contains((string) $scheduled, 'larabug:flush') || str_contains((string) $scheduled, 'larabug:prune')
-        ), 'Nothing is scheduled to clean up after the package: it leaves nothing');
+        return array_values(array_map(
+            fn (string $command) => (string) preg_replace('/^.*\s/', '', $command),
+            array_filter($commands, fn (string $command) => str_contains($command, 'larabug'))
+        ));
     }
 
     #[Test]

@@ -27,10 +27,13 @@ use Throwable;
  * expires, and Laravel removes it the next time it is read.
  *
  * Runs after package:discover, which composer runs on every install and
- * update, and from `larabug:prune`. Never throws.
+ * update, from `larabug:prune`, and before the first send of a process that
+ * finds storage/larabug back. Never throws.
  */
 class Leftovers
 {
+    protected static bool $lookedForStorageDirectory = false;
+
     /** @var array<int, string> The cache keys of the CVE check, the same from 3.8 to 4.3. */
     protected static array $cveCacheKeys = [
         'larabug.cve.last_sent_hash',
@@ -61,6 +64,41 @@ class Leftovers
         } catch (Throwable) {
             return [];
         }
+    }
+
+    /**
+     * During a zero downtime deploy, package:discover prunes in the new
+     * release while the old one keeps serving, and can write storage/larabug
+     * again before the switch. Nothing would remove that until the next
+     * composer install, so the first send of every process looks for the
+     * directory once, and cleans up when it is back. One is_dir per process
+     * otherwise, remembered in memory.
+     */
+    public static function pruneOnceIfLeftBehind(): void
+    {
+        if (static::$lookedForStorageDirectory) {
+            return;
+        }
+
+        static::$lookedForStorageDirectory = true;
+
+        try {
+            if (! @is_dir(storage_path('larabug'))) {
+                return;
+            }
+        } catch (Throwable) {
+            return;
+        }
+
+        static::prune();
+    }
+
+    /**
+     * @internal For tests, which share one process and its static state.
+     */
+    public static function forgetTheLook(): void
+    {
+        static::$lookedForStorageDirectory = false;
     }
 
     /**

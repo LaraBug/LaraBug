@@ -13,7 +13,7 @@ Each area ends with a verdict for every idea in it:
 
 ## The rule this review starts from: store nothing
 
-The SDK stores nothing in the host application: no files, no cache entries on any driver, no scheduled tasks. 4.4.0 removes what 4.x still stored (the retry buffer and its markers, the gzip marker, the cache entries behind duplicate suppression, the report endpoint throttle, the EXPLAIN interval, the deprecation counters and the CVE hashes) and replaces it with bounded state held in memory. The scheduled queue depth sample and CVE scan are the last things the package adds to an application; they run without the cache locks they used to take.
+The SDK stores nothing in the host application: no files, no cache entries on any driver, no scheduled tasks. 4.4.0 removes what 4.x still stored (the retry buffer and its markers, the gzip marker, the cache entries behind duplicate suppression, the report endpoint throttle, the EXPLAIN interval, the deprecation counters and the CVE hashes) and replaces it with bounded state held in memory. Since 4.4.1 it schedules nothing either: the server asks for a queue depth sample once a minute, and the CVE scan is only scheduled when the application asks for it.
 
 That puts us in line with the other three:
 
@@ -27,7 +27,7 @@ What the SDK can no longer remember between processes, the server has to take ov
 
 | | What it does |
 |---|---|
-| **LaraBug** | One auto-discovered provider. Exceptions arrive through a `reportable()` callback added once the exception handler is resolved, guarded against Collision resolving the handler twice. Requests through one global terminable middleware plus event listeners. Jobs, commands, scheduled tasks, mail, notifications, cache, outgoing HTTP and Livewire through event subscribers. Three scheduled commands (queue depth, retry flush, CVE scan). |
+| **LaraBug** | One auto-discovered provider. Exceptions arrive through a `reportable()` callback added once the exception handler is resolved, guarded against Collision resolving the handler twice. Requests through one global terminable middleware plus event listeners. Jobs, commands, scheduled tasks, mail, notifications, cache, outgoing HTTP and Livewire through event subscribers. Nothing scheduled unless the application asks for the CVE scan there. |
 | **Nightwatch** | A final provider that registers hooks only when enabled, and defers most of them with `callAfterResolving`. Thin invokable hook classes, each wrapped whole in a try/catch, forward to one core object. Listens to Octane's `RequestReceived` to reset its state, and to the worker's `JobPopping` and `JobProcessing` to reset it per job. |
 | **Sentry** | Two providers (errors, tracing). A list of feature modules, each with `isApplicable()`, an active boot and an inactive boot, each step in its own try/catch. The application wires exceptions itself with `Integration::handles()`. Pushes a scope per job and per Octane request, task and tick, and pops it at the end. |
 | **Flare** | A thin Laravel provider around a framework neutral one. The application wires exceptions itself with `Flare::handles()`. Recorders subscribe in their own `boot()`. Octane and queue workers run in a "subtask" mode that flushes and resets every recorder after each unit of work. |
@@ -179,7 +179,7 @@ Left for later, in order:
 8. Remove the dead retry loop in the record buffers: the client never throws on a failed send, so the retries never run. That deprecates `requests.max_retries`, `commands.max_retries` and `schedule.max_retries`.
 9. Remove the deprecated job tracking API (5.0).
 10. Stop applying the DSN by writing it over the config when the client is built; read it where it is needed.
-11. Schedule nothing: have the server ask for a queue depth sample once a minute, the way it asks for lockfiles.
+11. Schedule nothing: have the server ask for a queue depth sample once a minute, the way it asks for lockfiles. **Done** in 4.4.1.
 12. Declare strict types in the files 4.4.0 rewrote.
 
 ## Fixed by the storage work in 4.4.0
@@ -201,5 +201,5 @@ Under the store nothing rule the SDK only remembers what one process saw. For th
 * **The EXPLAIN interval**: the SDK cannot remember which statements it explained recently, so the server should either tell it (for example, the hashes it already has a fresh plan for, in the answer to a request batch) or accept repeated plans and keep one.
 * **Deprecation counts**: coalescing across processes is gone, so the server should add up the per process counts it receives.
 * **CVE scans**: the SDK no longer remembers a lockfile hash, so the server dedupes on the `content_hash` it sends and asks for lockfiles it has not seen lately. An application without traffic still gets a scan after every `composer install`.
-* **Queue depth**: without the scheduler, depth only comes from running workers. A queue nobody works is then silent, so the server should alert on the absence of worker records rather than on a depth sample.
+* **Queue depth**: without the scheduler, the server asks for a sample once a minute (4.4.1). An application that sends nothing at all is never asked, so the server should also alert on the absence of worker records rather than on a depth sample alone.
 * **Gzip support**: the SDK compresses from the first send, so every ingest endpoint has to read gzip.
