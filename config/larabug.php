@@ -355,8 +355,8 @@ return [
         |
         | Turning this on alone does not start scanning: the project also has to
         | have CVE scanning enabled in LaraBug. Until it does, the server answers
-        | the scheduled scan with a 403, so leaving this on costs one request a
-        | day with the default schedule.
+        | a scan with a 403, so leaving this on costs a request after each
+        | composer install and one a day with the default schedule.
         |
         | Only package names, versions and a hash of composer.lock ever leave the
         | app. No source, no paths, no env values.
@@ -364,21 +364,27 @@ return [
         'enabled' => env('LB_CVE_ENABLED', true),
 
         /*
-        | No longer used. Scans run from the scheduler (schedule:run) and from
-        | `php artisan larabug:scan`, which a deploy script can call. Scanning on
-        | incoming requests needed the application's cache to remember the last
-        | scan between requests, and LaraBug keeps nothing in the application.
+        | How scans get triggered:
+        |   'request'  : composer.lock is sent after every composer install or
+        |                update (when Composer runs package:discover), and once
+        |                more whenever LaraBug answers a report saying it has had
+        |                none for a day. No scheduler needed, nothing stored.
+        |   'schedule' : only by the scheduled command. Requires schedule:run.
+        |   'both'     : both of the above.
+        | `php artisan larabug:scan` sends it by hand with any of them.
+        | Default: both.
         */
         'trigger' => env('LB_CVE_TRIGGER', 'both'),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression.
+        | cron expression. Only used when trigger is 'schedule' or 'both'.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 
         /*
-        | No longer used, see 'trigger'.
+        | No longer used. LaraBug now asks for the lockfile itself when it has
+        | had none for a day.
         */
         'request_throttle_hours' => env('LB_CVE_REQUEST_THROTTLE_HOURS', 24),
 

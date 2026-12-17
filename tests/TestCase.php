@@ -28,6 +28,11 @@ class TestCase extends \Orchestra\Testbench\TestCase
         $property = new \ReflectionProperty(\LaraBug\LaraBug::class, 'sleeping');
         $property->setAccessible(true);
         $property->setValue(null, []);
+
+        // Likewise whether the server's ask for the lockfile was taken up.
+        $property = new \ReflectionProperty(\LaraBug\Cve\LockfileSender::class, 'answered');
+        $property->setAccessible(true);
+        $property->setValue(null, false);
     }
 
     /**

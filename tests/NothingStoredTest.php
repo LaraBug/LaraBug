@@ -191,6 +191,42 @@ class NothingStoredTest extends TestCase
         $this->assertNothingStored();
     }
 
+    /** @test */
+    public function sending_the_lockfile_after_a_composer_install_stores_nothing()
+    {
+        $history = [];
+        $this->app->instance(\LaraBug\Http\Client::class, $this->recordingClient($history, [new Response(202)]));
+
+        $this->withLockfile(function () {
+            event(new \Illuminate\Console\Events\CommandFinished(
+                'package:discover',
+                new \Symfony\Component\Console\Input\ArrayInput([]),
+                new \Symfony\Component\Console\Output\NullOutput(),
+                0
+            ));
+        });
+
+        $this->assertCount(1, $history);
+        $this->assertNothingStored();
+    }
+
+    /** @test */
+    public function sending_the_lockfile_larabug_asked_for_stores_nothing()
+    {
+        $history = [];
+        $client = $this->recordingClient($history, [
+            new Response(200, ['X-LaraBug-Lockfile-Wanted' => 'composer'], '{"id":"1"}'),
+            new Response(202),
+        ]);
+
+        $this->withLockfile(function () use ($client) {
+            (new LaraBug($client))->handle(new Exception('Order 1 not found'));
+        });
+
+        $this->assertCount(2, $history);
+        $this->assertNothingStored();
+    }
+
     /**
      * withoutOverlapping() and onOneServer() both keep a mutex in the
      * application's cache.
@@ -310,6 +346,31 @@ class NothingStoredTest extends TestCase
 
         $client->assertRequestsSent(2);
         $this->assertSame([], $this->sleeping());
+    }
+
+    protected function recordingClient(array &$history, array $responses): \LaraBug\Http\Client
+    {
+        $stack = \GuzzleHttp\HandlerStack::create(new MockHandler($responses));
+        $stack->push(\GuzzleHttp\Middleware::history($history));
+
+        $client = new \LaraBug\Http\Client('login', 'project');
+        $client->setGuzzleHttpClient(new Client(['handler' => $stack]));
+
+        return $client;
+    }
+
+    protected function withLockfile(callable $callback): void
+    {
+        $lock = $this->fileCache.'-composer.lock';
+        file_put_contents($lock, json_encode(['packages' => [['name' => 'laravel/framework', 'version' => 'v12.0.1']]]));
+
+        $this->app['config']['larabug.cve.lock_path'] = $lock;
+
+        try {
+            $callback();
+        } finally {
+            unlink($lock);
+        }
     }
 
     protected function assertNothingStored(): void

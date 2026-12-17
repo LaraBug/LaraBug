@@ -7,6 +7,7 @@ use Monolog\Logger;
 use LaraBug\Commands\ScanCommand;
 use LaraBug\Commands\TestCommand;
 use LaraBug\Commands\PruneCommand;
+use LaraBug\Cve\LockfileSender;
 use LaraBug\Support\LeftoverCleaner;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Scheduling\Schedule;
@@ -64,9 +65,10 @@ class ServiceProvider extends BaseServiceProvider
             $this->app['events']->subscribe(\LaraBug\Queue\JobEventSubscriber::class);
         }
 
-        // Earlier 3.x versions left files in the application's cache. Composer
-        // runs package:discover after every install and update, so that is when
-        // they are cleared, and never during a request.
+        // Composer runs package:discover after every install and update. That
+        // is when what earlier 3.x versions left in the application's cache is
+        // cleared, and when composer.lock has just changed, so it is sent for a
+        // CVE scan (with the request or both trigger). Never during a request.
         $this->app['events']->listen(CommandFinished::class, function ($event) {
             if ($event->command !== 'package:discover') {
                 return;
@@ -77,19 +79,28 @@ class ServiceProvider extends BaseServiceProvider
             } catch (Throwable $e) {
                 // Never let cleaning up break a composer install.
             }
+
+            try {
+                $this->app->make(LockfileSender::class)->sendAfterInstall($this->app->make(\LaraBug\Http\Client::class));
+            } catch (Throwable $e) {
+                // Nor sending the lockfile.
+            }
         });
 
-        // The CVE scan runs from the scheduler only. The request trigger it had
-        // as well needed to remember the last sent hash between requests, which
-        // meant keeping it in the application's cache. withoutOverlapping() and
-        // onOneServer() are left off for the same reason: both keep their mutex
-        // there. A scan of an unchanged composer.lock is answered as skipped.
+        // The scheduled CVE scan, for the schedule and both triggers. It takes no
+        // withoutOverlapping() or onOneServer(), since both keep their mutex in
+        // the application's cache. A scan of an unchanged composer.lock is
+        // answered as skipped.
         if (config('larabug.cve.enabled', false)) {
-            $this->app->booted(function () {
-                $schedule = $this->app->make(Schedule::class);
+            $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
 
-                $this->applyCadence($schedule->command('larabug:scan'), config('larabug.cve.schedule', 'daily'));
-            });
+            if (in_array($trigger, ['schedule', 'both'], true)) {
+                $this->app->booted(function () {
+                    $schedule = $this->app->make(Schedule::class);
+
+                    $this->applyCadence($schedule->command('larabug:scan'), config('larabug.cve.schedule', 'daily'));
+                });
+            }
         }
     }
 
