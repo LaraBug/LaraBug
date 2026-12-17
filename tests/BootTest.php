@@ -28,13 +28,16 @@ class BootTest extends TestCase
             $this->app->make(Schedule::class)->events()
         );
 
-        foreach (['larabug:queue-depth', 'larabug:flush', 'larabug:scan'] as $command) {
+        foreach (['larabug:queue-depth', 'larabug:flush'] as $command) {
             $this->assertCount(
                 1,
                 array_filter($commands, fn (?string $scheduled) => str_contains((string) $scheduled, $command)),
                 "{$command} is scheduled once"
             );
         }
+
+        // The server asks for the installed packages instead.
+        $this->assertSame([], array_filter($commands, fn (?string $scheduled) => str_contains((string) $scheduled, 'larabug:scan')));
     }
 
     #[Test]

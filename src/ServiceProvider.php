@@ -12,7 +12,6 @@ use LaraBug\Logger\LogBuffer;
 use LaraBug\Queue\JobMonitor;
 use LaraBug\Requests\Sampler;
 use Illuminate\Log\LogManager;
-use LaraBug\Cve\RequestTrigger;
 use LaraBug\Logger\LogChannels;
 use LaraBug\Mail\MailListeners;
 use Illuminate\Cache\Repository;
@@ -212,8 +211,6 @@ class ServiceProvider extends BaseServiceProvider
 
         $this->registerScheduledCommands();
 
-        $this->registerCveScan();
-
         $this->registerInstalledPackages();
     }
 
@@ -394,41 +391,6 @@ class ServiceProvider extends BaseServiceProvider
                     ->everyMinute()
                     ->when(fn () => RetryBuffer::fromConfig()?->hasEntries() ?? false);
             });
-        }
-    }
-
-    /**
-     * The CVE scan, from the scheduler, after a request, or both.
-     */
-    protected function registerCveScan(): void
-    {
-        if (config('larabug.cve.enabled', false)) {
-            $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
-
-            // Scheduler trigger: safety net for apps without inbound traffic.
-            if (in_array($trigger, ['schedule', 'both'], true)) {
-                $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                    $cadence = config('larabug.cve.schedule', 'daily');
-
-                    $event = $schedule->command('larabug:scan')
-                        ->withoutOverlapping()
-                        ->onOneServer();
-
-                    $this->applyCadence($event, $cadence);
-                });
-            }
-
-            // Request-piggyback trigger: fires after the response is sent.
-            // Detects lockfile changes ~immediately and works without cron.
-            if (in_array($trigger, ['request', 'both'], true) && ! $this->app->runningInConsole()) {
-                $this->app->terminating(function () {
-                    try {
-                        $this->app->make(RequestTrigger::class)->maybeTrigger();
-                    } catch (Throwable) {
-                        // Never let CVE scanning break the user's app.
-                    }
-                });
-            }
         }
     }
 
