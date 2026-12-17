@@ -48,7 +48,7 @@ Read the config file before changing behaviour. Every key documents what it does
 |---|---|---|
 | Exceptions | on | `larabug.register_exception_handler` |
 | Queue jobs | on | `LB_TRACK_JOBS` |
-| Queue depth | follows queue jobs | `LB_QUEUE_DEPTH`, needs `schedule:run` |
+| Queue depth | follows queue jobs | `LB_QUEUE_DEPTH`, sampled when the server asks, nothing scheduled |
 | Livewire components | on | `LB_TRACK_LIVEWIRE` |
 | CVE scanning | on | `LB_CVE_ENABLED` |
 | npm lockfile in CVE scans | on | `LB_CVE_NPM` |
@@ -160,7 +160,7 @@ Job tracking is on by default and reports failures at full rate regardless of `j
 
 Filter volume with `jobs.only_queues`, `jobs.ignore_queues` and `jobs.ignore_jobs` before reaching for `sample_rate`.
 
-A queue whose workers have stopped sends no job records at all, so the scheduler also measures queue depth once a minute (`jobs.depth`). It measures the default connection's queue and every queue Horizon supervises in the current environment. Set `jobs.depth.queues` to a list of `connection:queue` strings, such as `['redis:default', 'redis:emails']`, to measure exactly those instead.
+A queue whose workers have stopped sends no job records at all, so queue depth is measured as well (`jobs.depth`): the LaraBug server asks for a sample at most once a minute per project in its answer to anything the application sends, and the process it asked measures after its request or job. Nothing is added to the schedule. It measures the default connection's queue and every queue Horizon supervises in the current environment. Set `jobs.depth.queues` to a list of `connection:queue` strings, such as `['redis:default', 'redis:emails']`, to measure exactly those instead.
 
 ## Tracing across applications
 
@@ -239,7 +239,7 @@ Scans `composer.lock` and the JavaScript lockfile against LaraBug's database and
 
 The JavaScript lockfile is the first of `package-lock.json`, `pnpm-lock.yaml` and `yarn.lock` in the application's root. `pnpm-lock.yaml` is only read when `symfony/yaml` is installed; do not add it just for this unless you were asked to. `LB_CVE_NPM=false` scans `composer.lock` alone.
 
-`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403, so leaving it on is close to free. With `LB_CVE_TRIGGER=both` (the default) the lockfiles are sent after every `composer install` or `composer update`, whenever the server asks for them in an answer, and from the scheduled `larabug:scan`. `request` drops the schedule, `schedule` keeps only it. Nothing about it is stored in the application.
+`LB_CVE_ENABLED` alone does not start scanning: the project also has to have CVE scanning enabled in LaraBug. Until it does, the server answers 403, so leaving it on is close to free. With `LB_CVE_TRIGGER=request` (the default) the lockfiles are sent after every `composer install` or `composer update` and whenever the server asks for them in an answer, and nothing is scheduled. `both` means the same since 4.4.1. `LB_CVE_SCHEDULED=true` also schedules `larabug:scan`, and `schedule` uses that alone. Do not schedule it unless you were asked to. Nothing about it is stored in the application.
 
 ## JavaScript errors
 

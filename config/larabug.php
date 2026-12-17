@@ -752,19 +752,21 @@ return [
         |--------------------------------------------------------------------------
         |
         | Everything above is reported by a worker touching a job, so a queue
-        | whose workers have stopped sends nothing at all. Once a minute the
-        | scheduler measures each queue instead: how many jobs are ready,
-        | delayed and reserved, and when the oldest ready one was queued.
+        | whose workers have stopped sends nothing at all. So each queue is
+        | measured as well: how many jobs are ready, delayed and reserved, and
+        | when the oldest ready one was queued.
         |
-        | Runs from the scheduler, so it needs `schedule:run` to be running. One
-        | small request a minute, sent from one server when the cache can hold
-        | a lock across them.
+        | Nothing is scheduled. The server asks for a sample, at most once a
+        | minute per project, in its answer to anything the application sends,
+        | and the process it asked measures and sends it after its request or
+        | job. One small request a minute however many servers there are.
+        | `php artisan larabug:queue-depth` still sends one by hand.
         |
         */
         'depth' => [
             /*
             | Enable or disable queue depth sampling
-            | Set LB_QUEUE_DEPTH=false to stop sampling
+            | Set LB_QUEUE_DEPTH=false to stop the server asking for samples
             | Default: follows track_jobs
             */
             'enabled' => env('LB_QUEUE_DEPTH', env('LB_TRACK_JOBS', true)),
@@ -993,17 +995,28 @@ return [
         |              lockfiles in an answer, which it does once it has had none
         |              for a day. Sent after the response, never during it, and
         |              nothing is kept in your application. No scheduler needed.
+        |   'both'     the same as 'request'. It used to add the scheduled scan
+        |              as well, and is still the value in configs published
+        |              before 4.4.1, so it no longer schedules anything.
         |   'schedule' only the scheduled `larabug:scan`, which needs
         |              schedule:run.
-        |   'both'     the two together.
-        | Default: both
+        | Default: request (nothing added to your schedule)
         */
-        'trigger' => env('LB_CVE_TRIGGER', 'both'),
+        'trigger' => env('LB_CVE_TRIGGER', 'request'),
+
+        /*
+        | Also schedule `larabug:scan`, next to the request trigger, for an
+        | application that wants it (one without traffic, say). The package
+        | adds nothing to your schedule unless this is true or the trigger is
+        | 'schedule'.
+        | Default: false
+        */
+        'scheduled' => env('LB_CVE_SCHEDULED', false),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Only used when trigger is 'schedule' or 'both'. Runs
-        | on every server.
+        | cron expression. Only used when the scan is scheduled. Runs on every
+        | server.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 

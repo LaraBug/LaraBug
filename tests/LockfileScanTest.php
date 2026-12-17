@@ -9,6 +9,7 @@ use LaraBug\Http\Client;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
+use LaraBug\Http\AskedSends;
 use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Handler\MockHandler;
 use LaraBug\Scanners\NpmLockScanner;
@@ -131,7 +132,9 @@ class LockfileScanTest extends TestCase
         ]);
 
         $client->reportCommands([['command' => 'inspire']]);
+        $this->app->terminate();
         $client->reportCommands([['command' => 'inspire']]);
+        $this->app->terminate();
 
         $this->assertSame(['commands_batch', 'cve_scan', 'commands_batch'], $this->types());
         $this->assertArrayHasKey('composer_lock', $this->payload(1));
@@ -144,6 +147,7 @@ class LockfileScanTest extends TestCase
         $client = $this->client([$this->wanting('npm, yarn-berry'), new Response(202)]);
 
         $client->reportCommands([['command' => 'inspire']]);
+        $this->app->terminate();
 
         $this->assertSame(['commands_batch', 'cve_scan'], $this->types());
         $this->assertArrayNotHasKey('composer_lock', $this->payload(1));
@@ -195,7 +199,21 @@ class LockfileScanTest extends TestCase
     }
 
     #[Test]
-    public function a_web_request_whose_answer_arrives_while_terminating_still_sends_them()
+    public function a_command_sends_them_once_it_has_ended_and_not_while_it_runs()
+    {
+        $client = $this->client([$this->wanting('composer'), new Response(202)]);
+
+        $client->reportCommands([['command' => 'still running']]);
+
+        $this->assertSame(['commands_batch'], $this->types());
+
+        $this->app->terminate();
+
+        $this->assertSame(['commands_batch', 'cve_scan'], $this->types());
+    }
+
+    #[Test]
+    public function an_answer_that_arrives_after_terminating_is_sent_when_the_process_ends()
     {
         $this->servingAWebRequest();
 
@@ -204,6 +222,10 @@ class LockfileScanTest extends TestCase
         $this->app->terminating(fn () => $client->reportCommands([['command' => 'flushed at the end']]));
 
         $this->app->terminate();
+
+        $this->assertSame(['commands_batch'], $this->types());
+
+        AskedSends::sendPending();
 
         $this->assertSame(['commands_batch', 'cve_scan'], $this->types());
     }

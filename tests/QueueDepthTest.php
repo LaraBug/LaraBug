@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Queue\DatabaseQueue;
 use LaraBug\Tests\Mocks\SizedQueue;
+use Illuminate\Queue\Events\Looping;
 use LaraBug\Queue\QueueDepthSampler;
 use Illuminate\Support\Facades\Queue;
 use GuzzleHttp\Client as GuzzleClient;
@@ -25,12 +26,17 @@ use Psr\Http\Message\ResponseInterface;
 use Illuminate\Database\Schema\Blueprint;
 use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Console\Events\CommandFinished;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\NullOutput;
 use Illuminate\Queue\Connectors\ConnectorInterface;
-use Orchestra\Testbench\Attributes\DefineEnvironment;
 
 class QueueDepthTest extends TestCase
 {
     protected MeteredClient $client;
+
+    /** @var array<int, array{request: \Psr\Http\Message\RequestInterface}> */
+    protected array $asked = [];
 
     public function setUp(): void
     {
@@ -613,37 +619,154 @@ class QueueDepthTest extends TestCase
     }
 
     #[Test]
-    public function it_is_scheduled_every_minute_without_a_mutex_in_the_applications_cache()
+    public function it_is_never_scheduled()
     {
-        $events = $this->scheduledSamplers();
-
-        $this->assertCount(1, $events);
-        $this->assertSame('* * * * *', $events[0]->expression);
-        $this->assertFalse($events[0]->withoutOverlapping);
-        $this->assertFalse($events[0]->onOneServer);
-    }
-
-    #[Test]
-    #[DefineEnvironment('disableQueueDepth')]
-    public function it_is_not_scheduled_when_disabled()
-    {
-        $this->assertCount(0, $this->scheduledSamplers());
-    }
-
-    protected function disableQueueDepth($app): void
-    {
-        $app['config']->set('larabug.jobs.depth.enabled', false);
-    }
-
-    /**
-     * @return array<int, \Illuminate\Console\Scheduling\Event>
-     */
-    protected function scheduledSamplers(): array
-    {
-        return array_values(array_filter(
+        $this->assertSame([], array_filter(
             $this->app->make(Schedule::class)->events(),
             fn ($event) => str_contains((string) $event->command, 'larabug:queue-depth')
         ));
+    }
+
+    #[Test]
+    public function every_send_says_the_server_may_ask_for_a_sample()
+    {
+        $this->askingClient([new Response(200)])->reportCommands([['command' => 'inspire']]);
+
+        $this->assertSame('1', $this->asked[0]['request']->getHeaderLine('X-LaraBug-Queue-Depth'));
+    }
+
+    #[Test]
+    public function a_send_says_nothing_when_sampling_is_off()
+    {
+        config(['larabug.jobs.depth.enabled' => false]);
+
+        $this->askingClient([new Response(200)])->reportCommands([['command' => 'inspire']]);
+
+        $this->assertFalse($this->asked[0]['request']->hasHeader('X-LaraBug-Queue-Depth'));
+    }
+
+    #[Test]
+    public function a_send_says_nothing_from_an_environment_that_does_not_report()
+    {
+        config(['larabug.environments' => ['production']]);
+
+        $this->askingClient([new Response(200)])->reportCommands([['command' => 'inspire']]);
+
+        $this->assertFalse($this->asked[0]['request']->hasHeader('X-LaraBug-Queue-Depth'));
+    }
+
+    #[Test]
+    public function a_composer_install_is_never_asked()
+    {
+        $this->app['events']->dispatch(new CommandFinished('package:discover', new ArrayInput([]), new NullOutput(), 0));
+
+        $this->askingClient([$this->askForASample()])->reportCommands([['command' => 'package:discover']]);
+
+        $this->app->terminate();
+
+        $this->assertFalse($this->asked[0]['request']->hasHeader('X-LaraBug-Queue-Depth'));
+        $this->assertSame(['commands_batch'], $this->askedTypes());
+    }
+
+    #[Test]
+    public function a_web_request_asked_for_a_sample_sends_it_after_the_response_and_never_during_it()
+    {
+        $this->driver('redis', new SizedQueue(['default' => 4]));
+
+        \Closure::bind(fn () => $this->isRunningInConsole = false, $this->app, $this->app::class)();
+
+        $client = $this->askingClient([$this->askForASample(), new Response(202)]);
+
+        $client->reportRequests([['uri' => '/']]);
+
+        $this->assertSame(['requests_batch'], $this->askedTypes());
+
+        $this->app->terminate();
+
+        $this->assertSame(['requests_batch', 'queue_depth_batch'], $this->askedTypes());
+        $this->assertSame(4, $this->askedPayload(1)['samples'][0]['pending']);
+
+        $this->app->terminate();
+
+        $this->assertCount(2, $this->asked);
+    }
+
+    #[Test]
+    public function a_worker_asked_for_a_sample_sends_it_after_the_job()
+    {
+        $this->driver('redis', new SizedQueue(['default' => 4]));
+
+        $this->askingClient([$this->askForASample(), new Response(202)])->reportCommands([['command' => 'inspire']]);
+
+        $this->assertSame(['commands_batch'], $this->askedTypes());
+
+        $this->app['events']->dispatch(new Looping('redis', 'default'));
+
+        $this->assertSame(['commands_batch', 'queue_depth_batch'], $this->askedTypes());
+    }
+
+    #[Test]
+    public function an_answer_that_does_not_ask_sends_no_sample()
+    {
+        $this->driver('redis', new SizedQueue(['default' => 4]));
+
+        $this->askingClient([new Response(200)])->reportCommands([['command' => 'inspire']]);
+
+        $this->app->terminate();
+
+        $this->assertSame(['commands_batch'], $this->askedTypes());
+    }
+
+    #[Test]
+    public function a_sample_is_not_sent_while_telemetry_is_on_hold()
+    {
+        $this->driver('redis', new SizedQueue(['default' => 4]));
+
+        LimitBackoff::record(new Response(402, [], '{"stream":"telemetry"}'), LimitBackoff::TELEMETRY);
+
+        $this->askingClient([$this->askForASample()])->reportCommands([['command' => 'inspire']]);
+
+        $this->app->terminate();
+
+        $this->assertSame(['commands_batch'], $this->askedTypes());
+    }
+
+    /**
+     * @param  array<int, mixed>  $answers
+     */
+    protected function askingClient(array $answers): Client
+    {
+        $stack = HandlerStack::create(new MockHandler($answers));
+        $stack->push(Middleware::history($this->asked));
+
+        return new Client('login-key', 'project-key', new GuzzleClient(['handler' => $stack]));
+    }
+
+    protected function askForASample(): Response
+    {
+        return new Response(200, ['X-LaraBug-Send-Queue-Depth' => '1'], '{}');
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function askedPayload(int $index): array
+    {
+        $request = $this->asked[$index]['request'];
+        $body = (string) $request->getBody();
+
+        return json_decode($request->getHeaderLine('Content-Encoding') === 'gzip' ? gzdecode($body) : $body, true);
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    protected function askedTypes(): array
+    {
+        return array_map(
+            fn (int $index) => $this->askedPayload($index)['type'] ?? 'exception',
+            array_keys($this->asked)
+        );
     }
 
     protected function sampler(): QueueDepthSampler

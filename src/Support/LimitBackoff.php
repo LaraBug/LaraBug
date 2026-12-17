@@ -29,10 +29,9 @@ use Throwable;
  * collect during one and send it once the window passes, where a 402 means
  * nothing collected in the meantime could be sent anyway.
  *
- * The scheduled queue depth sampler respects both, but runs as its own process
- * every minute, so a window it records ends with that process. Unlike the
- * buffers it keeps nothing back during a rate limit: the next minute measures
- * again, and a stale sample is worth less than a fresh one.
+ * A queue depth sample respects both. Unlike the buffers it keeps nothing back
+ * during a rate limit: the server asks again within the minute, and a stale
+ * sample is worth less than a fresh one.
  *
  * The state is static because the senders are several objects with several
  * lifetimes — a log buffer, a request buffer, a job buffer, the exception

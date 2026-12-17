@@ -7,6 +7,7 @@ namespace LaraBug;
 use Throwable;
 use SplObjectStorage;
 use LaraBug\Http\Client;
+use LaraBug\Http\AskedSends;
 use LaraBug\Cve\LockfileScan;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Queue\JobMonitor;
@@ -24,6 +25,7 @@ use LaraBug\Commands\FlushCommand;
 use LaraBug\Commands\PruneCommand;
 use LaraBug\Console\CommandBuffer;
 use LaraBug\Queue\JobTracePayload;
+use LaraBug\Queue\QueueDepthReport;
 use LaraBug\Requests\RequestBuffer;
 use Illuminate\Queue\Events\Looping;
 use LaraBug\Requests\PropagateTrace;
@@ -120,7 +122,8 @@ class ServiceProvider extends BaseServiceProvider
         // Everything in here runs on every request, before the application has
         // done anything, so nothing is resolved for a request that may never
         // use it: the views and the Blade directive wait for a view to be
-        // rendered, the scheduled commands for the schedule to be asked for.
+        // rendered, the scheduled CVE scan (when opted into) for the schedule
+        // to be asked for.
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'larabug');
 
         if (class_exists(AliasLoader::class)) {
@@ -219,7 +222,7 @@ class ServiceProvider extends BaseServiceProvider
 
         $this->registerConsoleListeners();
 
-        $this->registerScheduledCommands();
+        $this->registerAskedSends();
 
         $this->registerCveScan();
     }
@@ -344,22 +347,24 @@ class ServiceProvider extends BaseServiceProvider
     }
 
     /**
-     * The commands the scheduler runs for this package, added once the
-     * schedule is asked for.
+     * Send what the server asked for in its answers (the lockfiles it wants, a
+     * queue depth sample) once the work under way is done: after a request,
+     * a command, or a job in a worker. AskedSends falls back to the end of
+     * the process. A job in a request waits for the request: it runs while
+     * the visitor waits.
      */
-    protected function registerScheduledCommands(): void
+    protected function registerAskedSends(): void
     {
-        // A queue whose workers have stopped is one no worker reports on, so its
-        // depth is read from the scheduler instead. Neither withoutOverlapping
-        // nor onOneServer: both keep a mutex in the application's cache, and
-        // the package keeps nothing there. A sample takes a few size() calls,
-        // well inside its minute, and the server sees which host sent it.
-        if (config('larabug.jobs.depth.enabled', true)) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule
-                    ->command('larabug:queue-depth')
-                    ->everyMinute();
-            });
+        $send = function (): void {
+            if (AskedSends::hasPending()) {
+                AskedSends::sendPending();
+            }
+        };
+
+        $this->app->terminating($send);
+
+        if ($this->app->runningInConsole()) {
+            $this->app['events']->listen([JobProcessed::class, JobFailed::class, Looping::class, WorkerStopping::class], $send);
         }
     }
 
@@ -378,6 +383,10 @@ class ServiceProvider extends BaseServiceProvider
                     return;
                 }
 
+                // A build may have no queue broker to reach, so this process is
+                // never asked for a queue depth sample.
+                QueueDepthReport::skipInThisProcess();
+
                 Leftovers::prune();
 
                 try {
@@ -394,12 +403,15 @@ class ServiceProvider extends BaseServiceProvider
      */
     protected function registerCveScan(): void
     {
-        // The scheduler trigger. The request trigger is LockfileScan: after
-        // every composer install or update, and when the server asks for the
-        // lockfiles in an answer. Not onOneServer, whose mutex lives in the
-        // application's cache: the server skips a scan whose lockfile it
-        // already has.
-        if (config('larabug.cve.enabled', false) && in_array(strtolower((string) config('larabug.cve.trigger', 'both')), ['schedule', 'both'], true)) {
+        // Only when the application asked for it in so many words: the
+        // `schedule` trigger, or `scheduled`. Neither is ever a default, and a
+        // config published before 4.4.1 has neither, so `both` there (the old
+        // default) no longer schedules. The default, `request`, is
+        // LockfileScan: after every composer install or update, and when the
+        // server asks for the lockfiles in an answer. Not onOneServer, whose
+        // mutex lives in the application's cache: the server skips a scan
+        // whose lockfile it already has.
+        if ($this->schedulesTheCveScan()) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
                 $this->applyCadence(
                     $schedule->command('larabug:scan'),
@@ -407,6 +419,19 @@ class ServiceProvider extends BaseServiceProvider
                 );
             });
         }
+    }
+
+    protected function schedulesTheCveScan(): bool
+    {
+        if (! config('larabug.cve.enabled', false)) {
+            return false;
+        }
+
+        if (strtolower((string) config('larabug.cve.trigger', 'request')) === 'schedule') {
+            return true;
+        }
+
+        return filter_var(config('larabug.cve.scheduled', false), FILTER_VALIDATE_BOOL);
     }
 
     /**

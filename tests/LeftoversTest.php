@@ -2,10 +2,15 @@
 
 namespace LaraBug\Tests;
 
+use LaraBug\Http\Client;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Response;
 use LaraBug\Support\Leftovers;
 use Illuminate\Cache\FileStore;
 use Illuminate\Cache\Repository;
+use GuzzleHttp\Handler\MockHandler;
 use Illuminate\Filesystem\Filesystem;
+use GuzzleHttp\Client as GuzzleClient;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Console\Events\CommandFinished;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -266,6 +271,57 @@ class LeftoversTest extends TestCase
         $this->app['events']->dispatch(new CommandFinished('package:discover', new ArrayInput([]), new NullOutput(), 0));
 
         $this->assertFileExists($marker);
+    }
+
+    #[Test]
+    public function what_an_old_release_wrote_during_a_zero_downtime_deploy_is_removed_before_the_first_send()
+    {
+        $this->earlierVersionStorage();
+        $marker = $this->cacheEntry('larabug.'.md5('x'), 'larabug.'.md5('x'));
+
+        $response = $this->client()->reportCommands([['command' => 'inspire']]);
+
+        $this->assertSame(200, $response?->getStatusCode());
+        $this->assertDirectoryDoesNotExist("{$this->storage}/larabug");
+        $this->assertFileDoesNotExist($marker);
+    }
+
+    #[Test]
+    public function a_process_looks_for_leftovers_once()
+    {
+        $client = $this->client();
+
+        $client->reportCommands([['command' => 'inspire']]);
+
+        mkdir("{$this->storage}/larabug");
+        file_put_contents("{$this->storage}/larabug/accepts-gzip", 'https://www.larabug.com/api/log');
+
+        $client->reportCommands([['command' => 'inspire']]);
+
+        $this->assertFileExists("{$this->storage}/larabug/accepts-gzip");
+    }
+
+    #[Test]
+    public function leftovers_that_cannot_be_removed_do_not_stop_the_send()
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $this->markTestSkipped('Root writes to a read-only directory regardless of its mode.');
+        }
+
+        $this->earlierVersionStorage();
+        chmod("{$this->storage}/larabug", 0555);
+
+        $response = $this->client()->reportCommands([['command' => 'inspire']]);
+
+        $this->assertSame(200, $response?->getStatusCode());
+        $this->assertFileExists("{$this->storage}/larabug/accepts-gzip");
+    }
+
+    protected function client(): Client
+    {
+        $answers = new MockHandler([new Response(200), new Response(200)]);
+
+        return new Client('login-key', 'project-key', new GuzzleClient(['handler' => HandlerStack::create($answers)]));
     }
 
     /**

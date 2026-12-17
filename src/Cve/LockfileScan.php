@@ -6,7 +6,6 @@ use Throwable;
 use LaraBug\Http\Client;
 use LaraBug\Support\LimitBackoff;
 use LaraBug\Scanners\NpmLockScanner;
-use Psr\Http\Message\ResponseInterface;
 use LaraBug\Scanners\ComposerLockScanner;
 
 /**
@@ -17,8 +16,8 @@ use LaraBug\Scanners\ComposerLockScanner;
  * dependency is scanned. And when the server asks: it puts
  * X-LaraBug-Lockfile-Wanted on an answer, naming the lockfiles (composer,
  * npm) it has had none of from the project for a day. Those are sent once per
- * process, after the response where there is one, never while the request is
- * still being served.
+ * process, by AskedSends, after the request or the job, never while a request
+ * is still being served.
  *
  * Whether one was already sent is remembered in memory only: under PHP-FPM
  * that is the request, in a worker or under Octane the worker. The server
@@ -32,26 +31,21 @@ class LockfileScan
     /** @var array<string, true> Lockfiles this process has sent, or tried to. */
     protected static array $sent = [];
 
-    protected static bool $deferred = false;
-
-    protected static ?Client $sendAfterThisSend = null;
-
     protected static bool $sending = false;
 
     /** @var array<int, string> */
     protected static array $kinds = ['composer', 'npm'];
 
     /**
-     * Read what an answer from the server asks for. Called for every answer,
-     * so it does as little as it can.
+     * Note the lockfiles an answer's X-LaraBug-Lockfile-Wanted names, and say
+     * whether any of them is still to go. Called for every answer, so it does
+     * as little as it can.
      */
-    public static function noteAnswer(ResponseInterface $response, Client $client): void
+    public static function noteWanted(string $header): bool
     {
         try {
-            $header = $response->getHeaderLine('X-LaraBug-Lockfile-Wanted');
-
             if ($header === '' || static::$sending || ! static::triggersOnRequest()) {
-                return;
+                return false;
             }
 
             foreach (explode(',', strtolower($header)) as $kind) {
@@ -62,13 +56,9 @@ class LockfileScan
                 }
             }
 
-            if (static::$wanted === []) {
-                return;
-            }
-
-            static::defer($client);
+            return static::$wanted !== [];
         } catch (Throwable) {
-            //
+            return false;
         }
     }
 
@@ -107,58 +97,7 @@ class LockfileScan
     {
         static::$wanted = [];
         static::$sent = [];
-        static::$deferred = false;
         static::$sending = false;
-        static::$sendAfterThisSend = null;
-    }
-
-    /**
-     * Called by the client once a send has returned. A console process has
-     * nobody waiting on it, so what the server asked for goes right away.
-     */
-    public static function afterSend(): void
-    {
-        $client = static::$sendAfterThisSend;
-
-        if ($client === null) {
-            return;
-        }
-
-        static::$sendAfterThisSend = null;
-        static::$deferred = false;
-
-        static::sendWanted($client);
-    }
-
-    /**
-     * A web request leaves it to the end of the request: Laravel's
-     * terminating callbacks run after the response has gone out, and one added
-     * while they run still runs. Telemetry sent from a shutdown function
-     * arrives after them, so a shutdown function is the fallback. Whichever
-     * comes first sends, the other finds nothing left.
-     */
-    protected static function defer(Client $client): void
-    {
-        if (static::$deferred) {
-            return;
-        }
-
-        static::$deferred = true;
-
-        if (app()->runningInConsole()) {
-            static::$sendAfterThisSend = $client;
-
-            return;
-        }
-
-        $send = function () use ($client) {
-            static::$deferred = false;
-
-            static::sendWanted($client);
-        };
-
-        app()->terminating($send);
-        register_shutdown_function($send);
     }
 
     /**
@@ -230,6 +169,6 @@ class LockfileScan
             return false;
         }
 
-        return in_array(strtolower((string) config('larabug.cve.trigger', 'both')), ['request', 'both'], true);
+        return in_array(strtolower((string) config('larabug.cve.trigger', 'request')), ['request', 'both'], true);
     }
 }

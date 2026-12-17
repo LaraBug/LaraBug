@@ -4,11 +4,12 @@ namespace LaraBug\Http;
 
 use Throwable;
 use Carbon\Carbon;
-use LaraBug\Cve\LockfileScan;
+use LaraBug\Support\Leftovers;
 use GuzzleHttp\ClientInterface;
 use LaraBug\Support\SdkVersion;
 use LaraBug\Requests\Traceparent;
 use LaraBug\Support\LimitBackoff;
+use LaraBug\Queue\QueueDepthReport;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TransferException;
@@ -103,7 +104,7 @@ class Client
     }
 
     /**
-     * Report how much was waiting on each queue when the scheduler last looked.
+     * Report how much was waiting on each queue, when the server asked or by hand.
      *
      * @param  array<int, array<string, mixed>>  $samples
      */
@@ -115,8 +116,8 @@ class Client
             'count' => count($samples),
             'samples' => $samples,
         ], [
-            // This runs every minute from the scheduler, and a server that
-            // has gone away should not hold the schedule open behind it.
+            // This runs after a request or a job, and a server that has gone
+            // away should not hold the worker behind it.
             'timeout' => 5,
         ]);
     }
@@ -139,6 +140,8 @@ class Client
      */
     protected function send(array $payload, array $options = []): ?ResponseInterface
     {
+        Leftovers::pruneOnceIfLeftBehind();
+
         if (static::isPaused()) {
             return null;
         }
@@ -159,8 +162,7 @@ class Client
 
         $this->pauseAfter($response, (hrtime(true) - $startedAt) / 1_000_000_000);
 
-        LockfileScan::noteAnswer($response, $this);
-        LockfileScan::afterSend();
+        AskedSends::noteAnswer($response, $this);
 
         return $response;
     }
@@ -302,13 +304,14 @@ class Client
      * story rather than start one of its own. Built per call, because its span
      * names this one request.
      *
-     * Every send carries the SDK's version.
+     * Every send carries the SDK's version, and says whether it may be asked
+     * for a queue depth sample.
      *
      * @return array<string, string>
      */
     protected function headers(): array
     {
-        return [
+        $headers = [
             'Authorization' => 'Bearer '.$this->login,
             'Content-Type' => 'application/json',
             'Accept' => 'application/json',
@@ -316,6 +319,14 @@ class Client
             'X-LaraBug-Sdk' => SdkVersion::header(),
             'traceparent' => Traceparent::forCurrentTrace(),
         ];
+
+        // That the server may ask this process for a queue depth sample. See
+        // QueueDepthReport and AskedSends.
+        if (QueueDepthReport::canSample()) {
+            $headers['X-LaraBug-Queue-Depth'] = '1';
+        }
+
+        return $headers;
     }
 
     public function getGuzzleHttpClient(): ClientInterface
