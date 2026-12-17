@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Queue;
 
 use Exception;
@@ -34,7 +36,7 @@ class JobDataCollector
     {
         $this->config = $config;
 
-        $maxSize = $config['jobs']['max_payload_size'] ?? 10000;
+        $maxSize = (int) ($config['jobs']['max_payload_size'] ?? 10000);
 
         $this->filterer = new DataFilter($config['blacklist'] ?? [], $maxSize);
     }

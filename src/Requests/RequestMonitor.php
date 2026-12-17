@@ -1,11 +1,14 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Requests;
 
 use Throwable;
 use Illuminate\Http\Request;
 use LaraBug\Mail\RecordsMail;
 use Illuminate\Http\UploadedFile;
+use LaraBug\Filters\SensitiveRequestData;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -90,6 +93,9 @@ class RequestMonitor implements RecordsMail
 
     protected readonly int $maxLivewireEvents;
 
+    /** Whether a request has started on this instance. */
+    protected bool $begun = false;
+
     public function __construct()
     {
         $this->maxQueries = (int) config('larabug.requests.max_queries', 100);
@@ -103,6 +109,47 @@ class RequestMonitor implements RecordsMail
         // so it is the only honest answer to "when did this request begin".
         // Without it bootstrap would report as nothing.
         $this->marks['start'] = defined('LARAVEL_START') ? LARAVEL_START : microtime(true);
+    }
+
+    /**
+     * Start the record of the request being served.
+     *
+     * The first request of a process starts from the state the constructor
+     * set up, with LARAVEL_START as its start. A process that keeps the
+     * application in memory (Octane, or any other worker runtime) serves one
+     * request after another on this same instance, so every later request
+     * starts from a clean record: without it one request's queries, counters,
+     * route and exception would carry into the next one's.
+     */
+    public function begin(): void
+    {
+        if ($this->begun) {
+            $this->reset(microtime(true));
+        }
+
+        $this->begun = true;
+    }
+
+    /**
+     * Forget the request this instance was recording and start again at the
+     * given moment. The work registered with beforeFlush() stays: it is
+     * registered once per process, not once per request.
+     */
+    public function reset(float $startedAt): void
+    {
+        $this->marks = ['start' => $startedAt];
+        $this->counters = array_map(static fn (): int => 0, $this->counters);
+        $this->queries = [];
+        $this->outgoing = [];
+        $this->mail = [];
+        $this->notifications = [];
+        $this->cache = [];
+        $this->livewire = [];
+        $this->livewireComponent = '';
+        $this->livewireMethod = '';
+        $this->route = null;
+        $this->exceptionId = '';
+        $this->begun = false;
     }
 
     public function mark(string $name): void
@@ -486,31 +533,15 @@ class RequestMonitor implements RecordsMail
             return '';
         }
 
-        // The fallback matters: an application that published its config
-        // before these keys existed reads nothing from the file, and an empty
-        // list here would store its Authorization header in full. The default
-        // is the list, not the absence of one.
-        $redact = array_map('strtolower', (array) config('larabug.requests.redact_headers', [
-            'authorization',
-            'cookie',
-            'set-cookie',
-            'x-api-key',
-            'x-csrf-token',
-            'x-xsrf-token',
-            'proxy-authorization',
-        ]));
-
         $headers = [];
 
         foreach ($request->headers->all() as $name => $values) {
-            $value = is_array($values) ? implode(', ', $values) : (string) $values;
-
-            // A constant marker, not one that preserves the length: the length
-            // of a secret is itself something worth not publishing.
-            $headers[$name] = in_array(strtolower($name), $redact, true) ? '[redacted]' : $value;
+            $headers[$name] = implode(', ', $values);
         }
 
-        return (string) json_encode($headers);
+        // A constant marker, not one that preserves the length: the length of
+        // a secret is itself something worth not publishing.
+        return (string) json_encode(SensitiveRequestData::headers($headers, '[redacted]'));
     }
 
     /**

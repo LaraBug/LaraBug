@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Queue;
 
 use Throwable;
@@ -10,6 +12,7 @@ use Illuminate\Contracts\Queue\Job;
 use LaraBug\Support\ExceptionGrouping;
 use Illuminate\Support\Facades\Request;
 use LaraBug\Support\ExceptionReporting;
+use LaraBug\Filters\SensitiveRequestData;
 
 class JobMonitor
 {
@@ -19,7 +22,7 @@ class JobMonitor
 
     protected readonly JobDataCollector $collector;
 
-    protected readonly ?EventBuffer $buffer;
+    protected readonly EventBuffer $buffer;
 
     public function __construct(Client $client, array $config)
     {
@@ -213,7 +216,9 @@ class JobMonitor
             return [];
         }
 
-        return (new DataFilter($this->config['blacklist'] ?? []))->filterVariables(Request::header());
+        return (new DataFilter($this->config['blacklist'] ?? []))->filterVariables(
+            SensitiveRequestData::headers(Request::header(), '***')
+        );
     }
 
     public function trackJobReleased(Job $job, ?int $backoff): void
@@ -274,20 +279,7 @@ class JobMonitor
     protected function send(array $data): void
     {
         try {
-            if ($this->buffer) {
-                $this->buffer->add($data);
-
-                return;
-            }
-
-            // Fall back to direct sending if the buffer was never initialized.
-            $payload = [
-                'type' => 'queue_job',
-                'project' => $this->config['project_key'],
-                'job' => $data,
-            ];
-
-            $this->client->report($payload);
+            $this->buffer->add($data);
         } catch (Throwable $e) {
             // Silent fail — never break the user's jobs.
             $this->reportError($e);
@@ -359,11 +351,11 @@ class JobMonitor
      */
     public function flush(): void
     {
-        $this->buffer?->flush();
+        $this->buffer->flush();
     }
 
     public function flushIfDue(): void
     {
-        $this->buffer?->flushIfDue();
+        $this->buffer->flushIfDue();
     }
 }

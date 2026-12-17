@@ -84,6 +84,29 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 
 An exception's own fingerprint wins over the callback. A callback or a `larabugFingerprint()` that throws never stops the report: the exception is then sent without a fingerprint.
 
+## Filtering reports
+
+To change an exception report before it is sent, or to drop it, register a filter once, in the `boot` method of a service provider. It receives the report and the throwable, and returns the report to send, or `null` to send nothing:
+
+```php
+use Throwable;
+use LaraBug\LaraBug;
+
+LaraBug::filterReportsUsing(function (array $report, Throwable $exception) {
+    if ($exception instanceof PaymentDeclined) {
+        return null;
+    }
+
+    $report['exception'] = preg_replace('/\b\d{13,19}\b/', '[card]', $report['exception']);
+
+    return $report;
+});
+```
+
+A filter that throws sends nothing, so a filter written to remove something never lets it through by failing. Pass `null` to remove the filter.
+
+The request's credentials never need a filter: the headers listed in `requests.redact_headers` and the session and `remember_*` cookies are sent as `***`.
+
 ## Nothing kept in your application
 
 The SDK keeps nothing in your application: no files on disk, nothing in the system's temporary directory, and no entries in your cache, whatever the driver. Everything it needs to remember lives in the memory of the PHP process, capped in size, and goes when the process ends. Under PHP-FPM that is the end of each request. In a queue worker or under Octane it lasts as long as the worker.

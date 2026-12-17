@@ -3,6 +3,8 @@
 namespace LaraBug\Tests;
 
 use LaraBug\LaraBug;
+use RuntimeException;
+use Illuminate\Support\Facades\Auth;
 use LaraBug\Tests\Mocks\LaraBugClient;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Foundation\Auth\User as AuthUser;
@@ -53,6 +55,21 @@ class UserTest extends TestCase
     public function it_returns_nothing_for_ghost()
     {
         $this->assertSame(null, $this->laraBug->getUser());
+    }
+
+    #[Test]
+    public function an_exception_is_still_reported_when_its_user_cannot_be_resolved()
+    {
+        config(['larabug.environments' => ['testing'], 'larabug.sleep' => 0]);
+
+        // A "remember me" cookie resolves the user with a query, against a
+        // database that is often the reason for the exception.
+        Auth::shouldReceive('user')->andThrow(new RuntimeException('SQLSTATE[HY000] [2002] Connection refused'));
+
+        $this->laraBug->handle(new RuntimeException('Database is down'));
+
+        $this->client->assertRequestsSent(1);
+        $this->assertNull($this->client->requests()[0]['user']);
     }
 }
 

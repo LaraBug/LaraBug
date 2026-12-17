@@ -1,11 +1,15 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug;
 
+use Closure;
 use Throwable;
 use Carbon\Carbon;
 use LaraBug\Http\Client;
 use LaraBug\Filters\DataFilter;
+use LaraBug\Support\Credentials;
 use LaraBug\Concerns\Larabugable;
 use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
@@ -18,6 +22,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Session;
 use Psr\Http\Message\ResponseInterface;
+use LaraBug\Filters\SensitiveRequestData;
 
 class LaraBug
 {
@@ -51,6 +56,9 @@ class LaraBug
 
     /** Set while the exception handler's capture, which is sampled, runs. */
     private static bool $sampled = false;
+
+    /** @var (Closure(array<string, mixed>, Throwable): (array<string, mixed>|null))|null */
+    private static ?Closure $reportFilter = null;
 
     public function __construct(Client $client)
     {
@@ -86,6 +94,23 @@ class LaraBug
         ExceptionGrouping::fingerprintUsing($callback);
     }
 
+    /**
+     * Change or drop an exception report before it is sent. The callback
+     * receives the report and the throwable, and returns the report to send,
+     * or null to send nothing. A callback that throws sends nothing either: a
+     * filter that is there to remove something must not let it through by
+     * failing. Pass null to remove the callback.
+     *
+     * @param (callable(array<string, mixed>, Throwable): (array<string, mixed>|null))|null $callback
+     */
+    public static function filterReportsUsing(?callable $callback): void
+    {
+        self::$reportFilter = $callback === null ? null : Closure::fromCallable($callback);
+    }
+
+    /**
+     * @param  array<string, mixed>  $customData
+     */
     public function handle(Throwable $exception, string $fileType = 'php', array $customData = []): mixed
     {
         // Drop any capture that re-enters while another capture is still in flight.
@@ -103,6 +128,12 @@ class LaraBug
 
         try {
             if ($this->isSkipEnvironment()) {
+                return false;
+            }
+
+            // Without both keys the server refuses the report, after the
+            // application has waited for it to say so.
+            if (! Credentials::fromConfig(app('config'))->isComplete()) {
                 return false;
             }
 
@@ -146,6 +177,17 @@ class LaraBug
             if ($fileType !== 'javascript') {
                 $data = [...$data, ...ExceptionGrouping::fields($exception)];
             }
+
+            // The application's own filter sees the report before anything is
+            // decided about it, so a repeat held back by the sleep window is
+            // the filtered report too, and a dropped one starts no window.
+            $report = self::$reportFilter === null ? $data : (self::$reportFilter)($data, $exception);
+
+            if (! is_array($report)) {
+                return false;
+            }
+
+            $data = $report;
 
             $sampleRate = $this->sampleRateOfThisCapture();
 
@@ -266,7 +308,7 @@ class LaraBug
         $data['host'] = Request::server('SERVER_NAME');
         $data['method'] = Request::method();
         $data['fullUrl'] = Request::fullUrl();
-        $data['exception'] = $exception->getMessage() ?? '-';
+        $data['exception'] = $exception->getMessage();
         $data['error'] = $exception->getTraceAsString();
         $data['line'] = $exception->getLine();
         $data['file'] = $exception->getFile();
@@ -281,15 +323,17 @@ class LaraBug
                 'PHP_VERSION' => PHP_VERSION,
             ],
             'OLD' => $this->filterVariables(Request::hasSession() ? Request::old() : []),
-            'COOKIE' => $this->filterVariables(Request::cookie()),
+            // The session and "remember me" cookies, and the headers that
+            // carry them or a key, are someone's login: never sent.
+            'COOKIE' => $this->filterVariables(SensitiveRequestData::cookies(Request::cookie(), '***')),
             'SESSION' => $this->filterVariables(Request::hasSession() ? Session::all() : []),
-            'HEADERS' => $this->filterVariables(Request::header()),
+            'HEADERS' => $this->filterVariables(SensitiveRequestData::headers(Request::header(), '***')),
             'PARAMETERS' => $this->filterVariables($this->filterParameterValues(Request::all())),
         ];
 
         $data['storage'] = array_filter($data['storage']);
 
-        $count = config('larabug.lines_count');
+        $count = (int) config('larabug.lines_count');
 
         if ($count > 50) {
             $count = 12;
@@ -559,6 +603,16 @@ class LaraBug
         return $response;
     }
 
+    /**
+     * The user the exception happened to, when there is one.
+     *
+     * Resolving the user can run a query of its own (a session, a "remember
+     * me" cookie, a token), against the database that may well be the reason
+     * there is an exception at all. A user that cannot be resolved is left
+     * out; the report still goes.
+     *
+     * @return array<string, mixed>|null
+     */
     public function getUser(): ?array
     {
         if (! function_exists('auth')) {
@@ -569,18 +623,18 @@ class LaraBug
             return null;
         }
 
-        if (! auth()->check()) {
-            return null;
-        }
+        try {
+            $user = auth()->user();
 
-        $user = auth()->user();
+            if ($user instanceof Larabugable) {
+                return $user->toLarabug();
+            }
 
-        if ($user instanceof Larabugable) {
-            return $user->toLarabug();
-        }
-
-        if ($user instanceof Model) {
-            return $user->toArray();
+            if ($user instanceof Model) {
+                return $user->toArray();
+            }
+        } catch (Throwable) {
+            // Not worth the report it would cost.
         }
 
         return null;

@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 namespace LaraBug\Http\Middleware;
 
 use Closure;
@@ -47,6 +49,7 @@ class CaptureRequest
             TraceContext::startChild(Traceparent::parse($request->headers->get('traceparent')));
             TraceContext::id();
 
+            $this->monitor->begin();
             $this->monitor->mark('booted');
             $this->monitor->mark('action_start');
         } catch (Throwable $e) {
