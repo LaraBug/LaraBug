@@ -3,20 +3,20 @@
 namespace LaraBug\Commands;
 
 use Illuminate\Console\Command;
-use LaraBug\Support\StoragePruner;
+use LaraBug\Support\LeftoverCleaner;
 
 class PruneCommand extends Command
 {
     protected $signature = 'larabug:prune
         {--dry-run : List the files without deleting them}';
 
-    protected $description = 'Delete the files LaraBug left in the file cache, including those of earlier versions.';
+    protected $description = 'Delete the files earlier 3.x versions of LaraBug left in the file cache.';
 
-    public function handle(StoragePruner $pruner): int
+    public function handle(LeftoverCleaner $cleaner): int
     {
         $dryRun = (bool) $this->option('dry-run');
 
-        $paths = $pruner->prune($dryRun);
+        $paths = $cleaner->clean($dryRun);
 
         foreach ($paths as $path) {
             $this->line($path);

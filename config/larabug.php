@@ -355,8 +355,8 @@ return [
         |
         | Turning this on alone does not start scanning: the project also has to
         | have CVE scanning enabled in LaraBug. Until it does, the server answers
-        | 403 and the client backs off for an hour, so leaving this on costs at
-        | most one request an hour.
+        | the scheduled scan with a 403, so leaving this on costs one request a
+        | day with the default schedule.
         |
         | Only package names, versions and a hash of composer.lock ever leave the
         | app. No source, no paths, no env values.
@@ -364,26 +364,21 @@ return [
         'enabled' => env('LB_CVE_ENABLED', true),
 
         /*
-        | How scans get triggered:
-        |   'request'  — piggyback on incoming HTTP requests. Detects composer.lock
-        |                changes ~immediately after deploy. Zero scheduler needed.
-        |   'schedule' — only via the daily scheduled command. Requires schedule:run.
-        |   'both'     — request-piggyback is the primary trigger; the scheduler
-        |                acts as a safety net for apps with no inbound traffic.
-        | Default: both.
+        | No longer used. Scans run from the scheduler (schedule:run) and from
+        | `php artisan larabug:scan`, which a deploy script can call. Scanning on
+        | incoming requests needed the application's cache to remember the last
+        | scan between requests, and LaraBug keeps nothing in the application.
         */
         'trigger' => env('LB_CVE_TRIGGER', 'both'),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Only used when trigger includes 'schedule' or 'both'.
+        | cron expression.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 
         /*
-        | Hours to wait before re-scanning an unchanged composer.lock when
-        | triggered by request piggyback. Hash-change is detected immediately
-        | regardless; this only applies to the heartbeat for stale stacks.
+        | No longer used, see 'trigger'.
         */
         'request_throttle_hours' => env('LB_CVE_REQUEST_THROTTLE_HOURS', 24),
 

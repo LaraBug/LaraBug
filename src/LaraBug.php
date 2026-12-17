@@ -4,9 +4,8 @@ namespace LaraBug;
 
 use Throwable;
 use LaraBug\Http\Client;
-use LaraBug\Support\SdkCache;
+use Illuminate\Support\Carbon;
 use LaraBug\Filters\DataFilter;
-use LaraBug\Support\StoragePruner;
 use Illuminate\Support\Facades\App;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Session;
@@ -24,6 +23,19 @@ class LaraBug
 
     /** @var array */
     private static $customContext = [];
+
+    /**
+     * When each recently reported exception may be sent again, by its key.
+     * Kept in memory for the life of the process rather than in the
+     * application's cache, and capped so a long running worker cannot grow it
+     * without end.
+     *
+     * @var array<string, int>
+     */
+    private static $sleeping = [];
+
+    /** @var int */
+    private static $maxSleeping = 1000;
 
     /**
      * Re-entry guard. Set while handle() is executing so any exception
@@ -331,7 +343,9 @@ class LaraBug
             return false;
         }
 
-        return SdkCache::repository()->has($this->createExceptionString($data));
+        $until = self::$sleeping[$this->createExceptionString($data)] ?? 0;
+
+        return Carbon::now()->getTimestamp() < $until;
     }
 
     /**
@@ -342,7 +356,7 @@ class LaraBug
     {
         $string = $data['host'] . '_' . $data['method'] . '_' . $data['exception'] . '_' . $data['line'] . '_' . $data['file'] . '_' . $data['class'];
         
-        // Hash the string to ensure it never exceeds cache key length limits (255 chars for database driver)
+        // Hashed so the key stays short however long the message is.
         return 'larabug.' . md5($string);
     }
 
@@ -385,19 +399,22 @@ class LaraBug
      */
     public function addExceptionToSleep(array $data)
     {
-        $exceptionString = $this->createExceptionString($data);
+        $now = Carbon::now()->getTimestamp();
 
-        try {
-            $stored = SdkCache::repository()->put($exceptionString, $exceptionString, config('larabug.sleep'));
-        } catch (Throwable $exception) {
-            // The report has gone out by now. A cache that cannot be written to,
-            // such as one on a read-only filesystem, must not turn it into a
-            // failed one.
-            return false;
+        self::$sleeping = array_filter(self::$sleeping, function ($until) use ($now) {
+            return $until > $now;
+        });
+
+        $key = $this->createExceptionString($data);
+
+        // Re-added at the end, so when the cap is reached the oldest go first.
+        unset(self::$sleeping[$key]);
+        self::$sleeping[$key] = $now + (int) config('larabug.sleep');
+
+        if (count(self::$sleeping) > self::$maxSleeping) {
+            self::$sleeping = array_slice(self::$sleeping, -self::$maxSleeping, null, true);
         }
 
-        app(StoragePruner::class)->pruneIfDue();
-
-        return $stored;
+        return true;
     }
 }

@@ -4,11 +4,11 @@ namespace LaraBug;
 
 use LaraBug\Queue\DispatchMacros;
 use Monolog\Logger;
-use LaraBug\Support\SdkCache;
 use LaraBug\Commands\ScanCommand;
 use LaraBug\Commands\TestCommand;
 use LaraBug\Commands\PruneCommand;
-use LaraBug\Support\StoragePruner;
+use LaraBug\Support\LeftoverCleaner;
+use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\Blade;
@@ -64,46 +64,32 @@ class ServiceProvider extends BaseServiceProvider
             $this->app['events']->subscribe(\LaraBug\Queue\JobEventSubscriber::class);
         }
 
-        // Laravel's file cache only deletes an expired entry when its key is read
-        // again, so LaraBug clears its own, and what earlier versions left there,
-        // after one request or command in a hundred.
-        $this->app->terminating(function () {
+        // Earlier 3.x versions left files in the application's cache. Composer
+        // runs package:discover after every install and update, so that is when
+        // they are cleared, and never during a request.
+        $this->app['events']->listen(CommandFinished::class, function ($event) {
+            if ($event->command !== 'package:discover') {
+                return;
+            }
+
             try {
-                $this->app->make(StoragePruner::class)->pruneAfterTermination();
+                $this->app->make(LeftoverCleaner::class)->clean();
             } catch (Throwable $e) {
-                // Never let cleaning up break the user's app.
+                // Never let cleaning up break a composer install.
             }
         });
 
-        // CVE triggers
+        // The CVE scan runs from the scheduler only. The request trigger it had
+        // as well needed to remember the last sent hash between requests, which
+        // meant keeping it in the application's cache. withoutOverlapping() and
+        // onOneServer() are left off for the same reason: both keep their mutex
+        // there. A scan of an unchanged composer.lock is answered as skipped.
         if (config('larabug.cve.enabled', false)) {
-            $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
+            $this->app->booted(function () {
+                $schedule = $this->app->make(Schedule::class);
 
-            // Scheduler trigger: safety net for apps without inbound traffic.
-            if (in_array($trigger, ['schedule', 'both'], true)) {
-                $this->app->booted(function () {
-                    $schedule = $this->app->make(Schedule::class);
-                    $cadence = config('larabug.cve.schedule', 'daily');
-
-                    $event = $schedule->command('larabug:scan')
-                        ->withoutOverlapping()
-                        ->onOneServer();
-
-                    $this->applyCadence($event, $cadence);
-                });
-            }
-
-            // Request-piggyback trigger: fires after the response is sent.
-            // Detects composer.lock changes ~immediately and works without cron.
-            if (in_array($trigger, ['request', 'both'], true) && ! $this->app->runningInConsole()) {
-                $this->app->terminating(function () {
-                    try {
-                        $this->app->make(\LaraBug\Cve\RequestTrigger::class)->maybeTrigger();
-                    } catch (\Throwable $e) {
-                        // Never let CVE scanning break the user's app.
-                    }
-                });
-            }
+                $this->applyCadence($schedule->command('larabug:scan'), config('larabug.cve.schedule', 'daily'));
+            });
         }
     }
 
@@ -211,14 +197,6 @@ class ServiceProvider extends BaseServiceProvider
                 config('larabug.project_key', 'project_key')
             );
         });
-
-        // The trigger's last sent hash goes where LaraBug's other entries go, so on
-        // the file cache driver it lands in the directory StoragePruner cleans.
-        $this->app->when(\LaraBug\Cve\RequestTrigger::class)
-            ->needs(\Illuminate\Contracts\Cache\Repository::class)
-            ->give(function () {
-                return SdkCache::repository();
-            });
 
         // Register the main LaraBug instance
         $this->app->singleton('larabug', function ($app) {
