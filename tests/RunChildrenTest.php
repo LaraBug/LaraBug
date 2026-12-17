@@ -51,6 +51,32 @@ class RunChildrenTest extends TestCase
     }
 
     #[Test]
+    public function a_commands_run_counts_its_offsets_from_the_moment_its_duration_starts()
+    {
+        $this->startCommand('app:import');
+
+        $frame = \Closure::bind(fn () => end($this->stack), $this->commands, CommandListeners::class)();
+
+        $this->assertSame($frame['start'], $this->startOf($frame['run']));
+    }
+
+    #[Test]
+    public function a_tasks_run_counts_its_offsets_from_the_moment_its_duration_starts()
+    {
+        $task = $this->fakeTask('Prune expired carts');
+
+        $this->tasks->onScheduledTaskStarting($this->taskEvent($task));
+
+        [$startedAt, $run] = \Closure::bind(
+            fn () => [$this->startedAt[spl_object_id($task)], $this->runs[spl_object_id($task)]],
+            $this->tasks,
+            ScheduledTaskListeners::class
+        )();
+
+        $this->assertSame($startedAt, $this->startOf($run));
+    }
+
+    #[Test]
     public function a_command_carries_the_queries_cache_calls_and_outgoing_calls_it_made()
     {
         $this->startCommand('app:import');
@@ -842,6 +868,11 @@ class RunChildrenTest extends TestCase
                 return $this->summary;
             }
         };
+    }
+
+    private function startOf(RunChildren $run): float
+    {
+        return \Closure::bind(fn () => $this->start, $run, RunChildren::class)();
     }
 
     private function taskEvent(object $task): object

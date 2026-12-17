@@ -73,7 +73,7 @@ class ScheduledTaskListeners
                 return;
             }
 
-            $this->startedAt[spl_object_id($task)] = microtime(true);
+            $this->startedAt[spl_object_id($task)] = $start = microtime(true);
 
             // A start with no finish before it would leave its run open for
             // the rest of the process.
@@ -83,7 +83,7 @@ class ScheduledTaskListeners
             // not kept, nor left for whatever run encloses the scheduler.
             $this->runs[spl_object_id($task)] = $this->isOwnTask($task)
                 ? $this->runListeners->openWithoutRecording()
-                : $this->runListeners->open();
+                : $this->runListeners->open($start);
         });
     }
 

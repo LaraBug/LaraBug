@@ -75,9 +75,9 @@ class RunListeners
      * Start a run whose queries, cache calls and outgoing calls are recorded
      * on its own record.
      */
-    public function open(): RunChildren
+    public function open(?float $start = null): RunChildren
     {
-        return $this->push(new RunChildren($this->enabled));
+        return $this->push(new RunChildren($this->enabled, $start));
     }
 
     /**
