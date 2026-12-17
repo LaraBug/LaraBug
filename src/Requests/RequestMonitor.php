@@ -6,6 +6,7 @@ use Throwable;
 use Illuminate\Http\Request;
 use LaraBug\Mail\RecordsMail;
 use Illuminate\Http\UploadedFile;
+use LaraBug\Filters\SensitiveRequestData;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -530,31 +531,15 @@ class RequestMonitor implements RecordsMail
             return '';
         }
 
-        // The fallback matters: an application that published its config
-        // before these keys existed reads nothing from the file, and an empty
-        // list here would store its Authorization header in full. The default
-        // is the list, not the absence of one.
-        $redact = array_map('strtolower', (array) config('larabug.requests.redact_headers', [
-            'authorization',
-            'cookie',
-            'set-cookie',
-            'x-api-key',
-            'x-csrf-token',
-            'x-xsrf-token',
-            'proxy-authorization',
-        ]));
-
         $headers = [];
 
         foreach ($request->headers->all() as $name => $values) {
-            $value = is_array($values) ? implode(', ', $values) : (string) $values;
-
-            // A constant marker, not one that preserves the length: the length
-            // of a secret is itself something worth not publishing.
-            $headers[$name] = in_array(strtolower($name), $redact, true) ? '[redacted]' : $value;
+            $headers[$name] = is_array($values) ? implode(', ', $values) : (string) $values;
         }
 
-        return (string) json_encode($headers);
+        // A constant marker, not one that preserves the length: the length of
+        // a secret is itself something worth not publishing.
+        return (string) json_encode(SensitiveRequestData::headers($headers, '[redacted]'));
     }
 
     /**
