@@ -7,21 +7,19 @@ use Monolog\Logger;
 use SplObjectStorage;
 use LaraBug\Http\Client;
 use LaraBug\Support\Dsn;
-use LaraBug\Http\LocalFiles;
 use InvalidArgumentException;
-use LaraBug\Http\RetryBuffer;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Queue\JobMonitor;
 use LaraBug\Requests\Sampler;
 use Illuminate\Log\LogManager;
-use LaraBug\Cve\RequestTrigger;
+use LaraBug\Support\Leftovers;
 use LaraBug\Mail\MailListeners;
-use Illuminate\Cache\Repository;
 use LaraBug\Commands\ScanCommand;
 use LaraBug\Commands\TestCommand;
 use LaraBug\Console\RunListeners;
 use LaraBug\Queue\DispatchMacros;
 use LaraBug\Commands\FlushCommand;
+use LaraBug\Commands\PruneCommand;
 use LaraBug\Console\CommandBuffer;
 use LaraBug\Logger\LaraBugHandler;
 use LaraBug\Queue\JobTracePayload;
@@ -83,6 +81,7 @@ class ServiceProvider extends BaseServiceProvider
             TestCommand::class,
             ScanCommand::class,
             QueueDepthCommand::class,
+            PruneCommand::class,
             FlushCommand::class,
         ]);
 
@@ -172,55 +171,25 @@ class ServiceProvider extends BaseServiceProvider
         }
 
         // A queue whose workers have stopped is one no worker reports on, so its
-        // depth is read from the scheduler instead. On one server, because the
-        // queues are shared and one sample a minute says all there is to say.
-        // Released after five minutes rather than a day, so a sampler that died
-        // holding the lock does not stop sampling until tomorrow.
+        // depth is read from the scheduler instead. Neither withoutOverlapping
+        // nor onOneServer: both keep a mutex in the application's cache, and
+        // the package keeps nothing there. A sample takes a few size() calls,
+        // well inside its minute, and the server sees which host sent it.
         if (config('larabug.jobs.depth.enabled', true)) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
                 $schedule
                     ->command('larabug:queue-depth')
-                    ->everyMinute()
-                    ->withoutOverlapping(5)
-                    ->onOneServer();
+                    ->everyMinute();
             });
         }
 
-        // Events kept while the server could not take them go out again on the
-        // next send that succeeds, and from here for an application that has
-        // nothing else to send. Checked before the scheduler starts a process,
-        // so an empty buffer costs nothing. On every server, not one: each one
-        // keeps its own buffer on its own disk. Not withoutOverlapping either,
-        // since that mutex is shared between servers through the cache. The
-        // buffer's own lock keeps two flushes on one server apart.
-        if (config('larabug.retry_buffer.enabled', true) && config('larabug.retry_buffer.schedule', true)) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule
-                    ->command('larabug:flush')
-                    ->everyMinute()
-                    ->when(fn () => RetryBuffer::fromConfig()?->hasEntries() ?? false);
-            });
-        }
-
-        // What the package keeps on disk goes once it is no longer needed,
-        // see LocalFiles: daily on every server, each keeping its own files,
-        // and after every composer install or update, which runs
-        // package:discover, so files an earlier version left go with the
-        // upgrade. Each can be switched off, for teams that keep a package
-        // out of their schedule or out of their deploys.
-        if (config('larabug.local_files.schedule_prune', true)) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule
-                    ->command('larabug:flush --prune')
-                    ->daily()
-                    ->when(fn () => LocalFiles::exist());
-            });
-        }
-
-        if (config('larabug.local_files.prune_on_upgrade', true) && $this->app->runningInConsole()) {
+        // What earlier versions left in the application, removed after every
+        // composer install or update, which runs package:discover. Nothing is
+        // scheduled for it: the package itself no longer leaves anything.
+        if ($this->app->runningInConsole()) {
             $this->app['events']->listen(CommandFinished::class, function (CommandFinished $event) {
                 if ($event->command === 'package:discover') {
-                    LocalFiles::prune();
+                    Leftovers::prune();
                 }
             });
         }
@@ -251,33 +220,19 @@ class ServiceProvider extends BaseServiceProvider
             $this->app['events']->subscribe(RunListeners::class);
         }
 
+        // The lockfiles are scanned from the scheduler only. The request
+        // trigger needed to remember, between requests, when it last sent
+        // them, and the package keeps nothing in the application, so `request`
+        // and `both` now mean `schedule`. Not onOneServer, whose mutex lives
+        // in the application's cache: the server skips a scan whose lockfile
+        // it already has.
         if (config('larabug.cve.enabled', false)) {
-            $trigger = strtolower((string) config('larabug.cve.trigger', 'both'));
-
-            // Scheduler trigger: safety net for apps without inbound traffic.
-            if (in_array($trigger, ['schedule', 'both'], true)) {
-                $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                    $cadence = config('larabug.cve.schedule', 'daily');
-
-                    $event = $schedule->command('larabug:scan')
-                        ->withoutOverlapping()
-                        ->onOneServer();
-
-                    $this->applyCadence($event, $cadence);
-                });
-            }
-
-            // Request-piggyback trigger: fires after the response is sent.
-            // Detects lockfile changes ~immediately and works without cron.
-            if (in_array($trigger, ['request', 'both'], true) && ! $this->app->runningInConsole()) {
-                $this->app->terminating(function () {
-                    try {
-                        $this->app->make(RequestTrigger::class)->maybeTrigger();
-                    } catch (Throwable) {
-                        // Never let CVE scanning break the user's app.
-                    }
-                });
-            }
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+                $this->applyCadence(
+                    $schedule->command('larabug:scan'),
+                    config('larabug.cve.schedule', 'daily')
+                );
+            });
         }
     }
 
@@ -662,7 +617,6 @@ class ServiceProvider extends BaseServiceProvider
         $this->app->singleton(DeprecationBuffer::class, fn ($app) => new DeprecationBuffer(
             $app[LogBuffer::class],
             (int) $app['config']->get('larabug.logs.deprecations.interval', 3600),
-            $this->deprecationCache(),
         ));
 
         if ($this->app['log'] instanceof LogManager) {
@@ -753,31 +707,6 @@ class ServiceProvider extends BaseServiceProvider
         }
     }
 
-    /**
-     * The cache deprecations are coalesced through between processes, none
-     * when the store is not shared between them: an `array` store lives and
-     * dies with its process, and a `null` store never keeps anything.
-     *
-     * Without the store's events, so a deprecation's bookkeeping never shows
-     * up as a cache call on the request it happened in.
-     */
-    protected function deprecationCache(): ?Repository
-    {
-        $config = $this->app['config'];
-
-        $store = $config->get('larabug.logs.deprecations.cache_store') ?? $config->get('cache.default');
-
-        if (! in_array($config->get("cache.stores.{$store}.driver"), ['array', 'null', null], true)) {
-            try {
-                return new Repository($this->app['cache']->store($store)->getStore());
-            } catch (Throwable) {
-                // A store that cannot be built leaves each process counting for itself.
-            }
-        }
-
-        return null;
-    }
-
     protected function mapLaraBugApiRoutes(): void
     {
         // The route cache already holds these, and replaces whatever is
@@ -786,17 +715,20 @@ class ServiceProvider extends BaseServiceProvider
             return;
         }
 
+        // Anyone can reach this endpoint: the bundled client posts to it from
+        // the browser of every visitor, before anybody is logged in. The
+        // server limits what it takes per account, and LB_REPORT_THROTTLE adds
+        // Laravel's throttle in front of it. That keeps its counters in the
+        // application's cache, so it is the application's choice and off by
+        // default. The `web` group is deliberately not here, since its CSRF
+        // check would reject the very client that posts these reports.
+        $throttle = config('larabug.report_throttle');
+
         Route::group(
             [
                 'namespace' => '\LaraBug\Http\Controllers',
                 'prefix' => 'larabug-api',
-                // Anyone can reach this endpoint: the bundled client posts to
-                // it from the browser of every visitor, before anybody is
-                // logged in. A limit is the only thing between a broken asset,
-                // or someone with curl, and the project's whole quota. The
-                // `web` group is deliberately not here, since its CSRF check
-                // would reject the very client that posts these reports.
-                'middleware' => ['throttle:' . config('larabug.report_throttle', '60,1')],
+                'middleware' => $throttle ? ["throttle:{$throttle}"] : [],
             ],
             function ($router) {
                 require __DIR__ . '/../routes/api.php';

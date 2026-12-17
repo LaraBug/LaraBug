@@ -2,30 +2,30 @@
 
 namespace LaraBug\Http;
 
-use Throwable;
 use Psr\Http\Message\ResponseInterface;
 
 /**
  * Whether a body goes to the server gzip compressed, and what the server's
  * answers say about whether it may.
  *
- * A server from before compression cannot read a gzip body, and it does not
- * say so with a 415: it finds no project in the body and answers 404, or
- * finds no exception and answers 422. So nothing is compressed until the
- * server has said that it reads gzip, with Accept-Encoding: gzip on one of
- * its answers (RFC 7694), and a refusal without that header takes it back.
+ * Compressed unless this process has learned otherwise. A server from before
+ * compression cannot read a gzip body, and it does not say so with a 415: it
+ * finds no project in the body and answers 404, or finds no exception and
+ * answers 422. Such a refusal without Accept-Encoding: gzip on it (RFC 7694)
+ * has the body sent again as it is, and nothing is compressed for that
+ * server for the rest of the process. An answer with the header takes that
+ * back.
  *
- * What a server said is kept in a small file beside the other state the
- * package keeps, since under PHP-FPM a process forgets everything when its
- * request ends, and is read once per process. The bodies themselves are
- * compressed in memory and never written anywhere.
+ * What a server said is kept in memory only. The package keeps nothing in
+ * the application, so under PHP-FPM a self hosted server from before
+ * compression is sent the first compressed body of every request twice.
+ * LB_COMPRESS=false avoids that. Bodies are compressed in memory and never
+ * written anywhere.
  */
 class Compression
 {
     /** @var array<string, bool> Server URL => whether it reads gzip, once this process knows. */
     protected static array $readsGzip = [];
-
-    protected static ?string $statePath = null;
 
     public function __construct(protected readonly string $server)
     {
@@ -90,113 +90,34 @@ class Compression
     }
 
     /**
-     * Remember what an answer says about the server.
-     *
-     * A 5xx without the header says nothing: a proxy or a load balancer in
-     * front of the server answers those too.
+     * Remember what an answer to a compressed body says about the server.
+     * Only a refusal says it cannot read gzip, and only the header says it
+     * can: a 2xx to an uncompressed body says nothing either way.
      */
-    public function learnFrom(ResponseInterface $response): void
+    public function learnFrom(ResponseInterface $response, bool $wasCompressed): void
     {
         if ($this->advertisesGzip($response)) {
-            $this->remember(true);
+            static::$readsGzip[$this->server] = true;
 
             return;
         }
 
-        if ($response->getStatusCode() < 500) {
-            $this->remember(false);
+        if ($wasCompressed && $this->refusedCompressedBody($response)) {
+            static::$readsGzip[$this->server] = false;
         }
     }
 
     /**
      * @internal For tests, which share one process and its static state.
      */
-    public static function reset(?string $statePath = null): void
+    public static function reset(): void
     {
         static::$readsGzip = [];
-        static::$statePath = $statePath;
-    }
-
-    /**
-     * The file goes once it no longer says anything: compression is switched
-     * off, or it names a server this application no longer sends to. Removed
-     * otherwise only with --all, after which the next answer from the server
-     * says again whether it reads gzip.
-     *
-     * @return array<string, string> Path => why it goes.
-     */
-    public function prune(bool $everything = false, bool $dryRun = false): array
-    {
-        try {
-            $removed = [];
-            $path = $this->statePath();
-
-            if (is_file($path)) {
-                $reason = match (true) {
-                    $everything => 'state, removed with --all',
-                    ! config('larabug.compression.enabled', true) => 'state of compression, which is switched off',
-                    @file_get_contents($path) !== $this->server => 'state about a server this application no longer sends to',
-                    default => null,
-                };
-
-                if ($reason !== null) {
-                    LocalFiles::remove($path, $reason, $dryRun, $removed);
-                }
-
-                if (! $dryRun) {
-                    unset(static::$readsGzip[$this->server]);
-                }
-            }
-
-            $temporaryFile = '/^'.preg_quote(basename($path), '/').'\.[0-9a-f]{8}\.tmp$/';
-
-            foreach (LocalFiles::temporaryFiles(dirname($path), $temporaryFile, $everything) as $temporary) {
-                LocalFiles::remove($temporary, 'temporary file of a write that never finished', $dryRun, $removed);
-            }
-
-            return $removed;
-        } catch (Throwable) {
-            return [];
-        }
     }
 
     protected function serverReadsGzip(): bool
     {
-        return static::$readsGzip[$this->server] ??= $this->stateSaysServerReadsGzip();
-    }
-
-    protected function stateSaysServerReadsGzip(): bool
-    {
-        try {
-            $path = $this->statePath();
-
-            return is_file($path) && @file_get_contents($path) === $this->server;
-        } catch (Throwable) {
-            return false;
-        }
-    }
-
-    protected function remember(bool $readsGzip): void
-    {
-        if ($this->serverReadsGzip() === $readsGzip) {
-            return;
-        }
-
-        static::$readsGzip[$this->server] = $readsGzip;
-
-        try {
-            $path = $this->statePath();
-
-            if (! $readsGzip) {
-                @unlink($path);
-
-                return;
-            }
-
-            LocalFiles::write($path, $this->server);
-        } catch (Throwable) {
-            //
-        }
+        return static::$readsGzip[$this->server] ?? true;
     }
 
     protected function advertisesGzip(ResponseInterface $response): bool
@@ -210,10 +131,5 @@ class Compression
         }
 
         return false;
-    }
-
-    protected function statePath(): string
-    {
-        return static::$statePath ?? storage_path('larabug/accepts-gzip');
     }
 }

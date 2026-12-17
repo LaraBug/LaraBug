@@ -3,15 +3,24 @@
 namespace LaraBug\Http;
 
 use Exception;
+use Carbon\Carbon;
 use GuzzleHttp\ClientInterface;
 use LaraBug\Support\SdkVersion;
 use LaraBug\Requests\Traceparent;
+use LaraBug\Support\LimitBackoff;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TransferException;
 
 class Client
 {
+    /** The epoch second until which this process sends nothing. */
+    protected static int $pausedUntil = 0;
+
+    protected static int $unreachablePause = 30;
+
+    protected static int $maxPause = 600;
+
     public function __construct(
         protected readonly string $login,
         protected readonly string $project,
@@ -112,91 +121,96 @@ class Client
     }
 
     /**
-     * Send a payload the retry buffer kept, byte for byte as it was kept.
-     * Never kept again: the buffer decides what a failure means for it.
+     * Send a payload. Nothing is kept when the server fails to take it: the
+     * package stores nothing in the application, on disk or in its cache.
      *
-     * @internal For RetryBuffer.
+     * After a send that got no answer, or a slow one, or a 5xx that asked to
+     * be left alone, this process sends nothing for a while, so a server in
+     * trouble does not hold the worker on every send. Under PHP-FPM that is
+     * the rest of the request. In a queue worker or under Octane, the pause
+     * outlives it.
      *
-     * @throws TransferException When the server could not be reached.
-     */
-    public function resend(string $json): ResponseInterface
-    {
-        // Short, since the flush may run while a worker is still held, and
-        // the first failure ends it anyway.
-        return $this->postJson($json, ['timeout' => 5]);
-    }
-
-    /**
-     * Whether a payload refused with a 5xx, or one that could not reach the
-     * server, is kept to be sent again later. Senders that retry on their own
-     * leave it to the buffer when it is, rather than sending it twice.
-     */
-    public function keepsFailedSends(): bool
-    {
-        return $this->retryBuffer() !== null;
-    }
-
-    /**
-     * Send a payload, and keep it in the retry buffer when the server failed
-     * to take it.
-     *
-     * Returns null when the server could not be reached, or when it asked not
-     * to be sent anything yet and the payload went straight to the buffer.
+     * Returns null when the server could not be reached, or when this
+     * process is pausing and the payload was dropped.
      *
      * @param  array<string, mixed>  $payload
      * @param  array<string, mixed>  $options
      */
     protected function send(array $payload, array $options = []): ?ResponseInterface
     {
-        $retryBuffer = $this->retryBuffer();
-
-        if ($retryBuffer?->accepts($payload) && $retryBuffer->isPaused()) {
-            $retryBuffer->keep($payload);
-
+        if (static::isPaused()) {
             return null;
         }
-
-        $probing = $retryBuffer?->holdOthersBackWhileProbing() ?? false;
 
         $startedAt = hrtime(true);
 
         try {
             $response = $this->postJson(json_encode($payload, JSON_THROW_ON_ERROR), $options);
         } catch (TransferException) {
-            $response = null;
+            static::pause(static::$unreachablePause);
+
+            return null;
         } catch (Exception) {
-            // Not the network but the payload or the client itself. Keeping
-            // it would only fail the same way when it is sent again.
+            // Not the network but the payload or the client itself.
             return null;
         }
 
-        $seconds = (hrtime(true) - $startedAt) / 1_000_000_000;
-
-        $retryBuffer?->handle($payload, $response, $this, $seconds, $probing);
+        $this->pauseAfter($response, (hrtime(true) - $startedAt) / 1_000_000_000);
 
         return $response;
     }
 
     /**
-     * The buffer failed sends are kept in. None without a login key and a
-     * project key: the server refuses every event sent without them, so one
-     * kept would only wait on disk until it is too old. Without one, an
-     * application with no key that cannot reach the server, a laptop offline
-     * or a CI job without a network, wrote its telemetry to disk on every
-     * request.
+     * Whether this process holds every send back for now.
      */
-    protected function retryBuffer(): ?RetryBuffer
+    public static function isPaused(): bool
     {
-        if (trim($this->login) === '' || trim($this->project) === '') {
-            return null;
-        }
-
-        return RetryBuffer::fromConfig();
+        return static::$pausedUntil > Carbon::now()->getTimestamp();
     }
 
     /**
-     * POST a JSON body, gzip compressed once the server has said it reads
-     * gzip, and sent once more as it is when the server could not read it.
+     * @internal For tests, which share one process and its static state.
+     */
+    public static function resetPause(): void
+    {
+        static::$pausedUntil = 0;
+    }
+
+    /**
+     * A 5xx with a Retry-After is honoured for up to ten minutes, since a
+     * stray one must not hold this process back for longer. An answer that
+     * took slow_answer seconds or longer counts as a server that could not
+     * be reached.
+     */
+    protected function pauseAfter(ResponseInterface $response, float $seconds): void
+    {
+        if ($response->getStatusCode() >= 500) {
+            $retryAfter = LimitBackoff::retryAfter($response);
+
+            if ($retryAfter) {
+                static::pause(min(static::$maxPause, $retryAfter));
+            }
+        }
+
+        $slowAnswer = (float) config('larabug.slow_answer', 2);
+
+        if ($slowAnswer > 0 && $seconds >= $slowAnswer) {
+            static::pause(static::$unreachablePause);
+        }
+    }
+
+    /**
+     * Never shortens a pause already in place.
+     */
+    protected static function pause(int $seconds): void
+    {
+        static::$pausedUntil = max(static::$pausedUntil, Carbon::now()->getTimestamp() + $seconds);
+    }
+
+    /**
+     * POST a JSON body, gzip compressed unless this process has learned that
+     * the server cannot read gzip, and sent once more as it is when the
+     * server could not read it.
      *
      * @param  array<string, mixed>  $options  Guzzle request options, the body aside.
      *
@@ -211,18 +225,16 @@ class Client
         if ($compressed !== null) {
             $response = $this->post(['body' => $compressed, ...$options], ['Content-Encoding' => 'gzip']);
 
-            $refused = $compression->refusedCompressedBody($response);
+            $compression->learnFrom($response, wasCompressed: true);
 
-            $compression->learnFrom($response);
-
-            if (! $refused) {
+            if (! $compression->refusedCompressedBody($response)) {
                 return $response;
             }
         }
 
         $response = $this->post(['body' => $json, ...$options]);
 
-        $compression->learnFrom($response);
+        $compression->learnFrom($response, wasCompressed: false);
 
         return $response;
     }
@@ -265,9 +277,7 @@ class Client
      * story rather than start one of its own. Built per call, because its span
      * names this one request.
      *
-     * Every send carries the SDK's version, a payload the retry buffer kept
-     * included: it is added here rather than stored with the body, so a
-     * flushed event names the version that sent it.
+     * Every send carries the SDK's version.
      *
      * @return array<string, string>
      */

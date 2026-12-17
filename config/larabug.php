@@ -78,12 +78,15 @@ return [
     |--------------------------------------------------------------------------
     |
     | The JavaScript client posts its reports to /larabug-api/javascript-report,
-    | which is open to every visitor by necessity. This is the rate limit put
-    | on it, in Laravel's "attempts,minutes" form, applied per IP address.
-    | A single broken asset can otherwise report on every page view.
+    | which is open to every visitor by necessity. The LaraBug server limits
+    | what it takes per account. Set this, in Laravel's "attempts,minutes"
+    | form, to also put Laravel's throttle in front of the endpoint, per IP
+    | address. That throttle keeps its counters in your cache, which LaraBug
+    | otherwise never writes to, so it is off unless you set it.
+    | Default: null
     |
     */
-    'report_throttle' => env('LB_REPORT_THROTTLE', '60,1'),
+    'report_throttle' => env('LB_REPORT_THROTTLE'),
 
     /*
     |--------------------------------------------------------------------------
@@ -202,10 +205,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | A body of `threshold` bytes or more is sent gzip compressed, which takes
-    | a batch of telemetry to about a tenth of its size. Only to a server that
-    | has said it reads gzip: until one of its answers says so, and for a self
-    | hosted server from before compression, every body goes as it is. A body
-    | the server could not read compressed is sent again as it is. Needs the
+    | a batch of telemetry to about a tenth of its size. Compressed in memory,
+    | never written anywhere. A body a server could not read compressed (a
+    | self hosted server from before compression) is sent again as it is, and
+    | the process sends that server nothing compressed afterwards. Needs the
     | zlib extension, without which nothing is compressed.
     |
     */
@@ -216,42 +219,33 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Retry buffer
+    | A server in trouble
     |--------------------------------------------------------------------------
     |
-    | When the LaraBug server answers with a 5xx or cannot be reached at all,
-    | during a deploy, maintenance or an outage, what was being sent is kept
-    | on local disk instead of dropped. It is sent again on the next send that
-    | succeeds, and from `larabug:flush`, which the package schedules every
-    | minute while something is waiting (so it needs `schedule:run`). A 5xx
-    | with a Retry-After header holds every send until then, up to 10 minutes,
-    | and a server that cannot be reached holds them for 30 seconds, so only
-    | the first send pays the timeout and the rest go straight to the buffer.
+    | A send holds its worker until the server has answered. After a send that
+    | got no answer, or one that took slow_answer seconds or longer, the
+    | process sends nothing for thirty seconds, and after a 5xx with a
+    | Retry-After header for as long as it asks, up to ten minutes. What it
+    | would have sent meanwhile is dropped. Kept in memory: under PHP-FPM that
+    | is the rest of the request, in a queue worker or under Octane it
+    | outlives it. Set slow_answer to 0 to only count a server that does not
+    | answer at all.
     |
-    | Only what would have gone over the wire is written, after every filter
-    | above has been applied, and never the login key. A 4xx is never kept:
-    | it will not get better. CVE scans and queue depth samples are never
-    | kept either, since both are sent fresh soon enough.
+    */
+    'slow_answer' => env('LB_SLOW_ANSWER', env('LB_RETRY_BUFFER_SLOW_ANSWER', 2)),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Retry buffer (deprecated)
+    |--------------------------------------------------------------------------
     |
-    | Bounded by count, total bytes and age in seconds. Past the age an event
-    | is dropped. Past the count or size the oldest telemetry goes first, and
-    | exceptions only once there is no telemetry left to drop. Every server
-    | keeps its own buffer, so the path must be on local disk, writable by
-    | both the web server and the scheduler's user.
-    |
-    | A send holds its worker until the server has answered, so a server in
-    | trouble is given one worker at a time: after a send that got no answer,
-    | or one that took slow_answer seconds or longer, every process keeps its
-    | events here for thirty seconds without sending, and then one of them
-    | finds out whether the server is back. Set slow_answer to 0 to only count
-    | a server that does not answer at all.
-    |
-    | Nothing is kept without a login key and a project key, since the server
-    | refuses every event sent without them. What the buffer no longer needs
-    | is removed by `larabug:flush --prune`, which the package schedules daily
-    | and runs after every composer install or update. Switching the buffer
-    | off has that prune remove what it kept. `larabug:flush --prune --all`
-    | removes everything the package keeps on disk, `--dry-run` only lists it.
+    | LaraBug no longer keeps anything in your application, on disk or in your
+    | cache, so there is no retry buffer anymore. A send the server could not
+    | take is retried within the process where the sender does so, and then
+    | dropped. These keys and their LB_RETRY_BUFFER_* variables are accepted
+    | and ignored, except `path`: what an earlier version kept there is
+    | removed after the next composer install or update, or by
+    | `php artisan larabug:prune`.
     |
     */
     'retry_buffer' => [
@@ -262,27 +256,6 @@ return [
         'max_age' => env('LB_RETRY_BUFFER_MAX_AGE', 86400),
         'slow_answer' => env('LB_RETRY_BUFFER_SLOW_ANSWER', 2),
         'schedule' => env('LB_RETRY_BUFFER_SCHEDULE', true),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Local files
-    |--------------------------------------------------------------------------
-    |
-    | Everything the package keeps on disk lives in storage/larabug (the retry
-    | buffer, what the server said about gzip, and when the lockfiles last
-    | looked unchanged). `larabug:flush --prune` removes what is no longer
-    | needed, and runs on its own in two ways.
-    |
-    | schedule_prune adds it to the application's schedule, daily on every
-    | server, so it shows up in `schedule:list`. prune_on_upgrade runs it
-    | after `package:discover`, which composer runs on every install and
-    | update. Switch either off and run the command yourself instead.
-    |
-    */
-    'local_files' => [
-        'schedule_prune' => env('LB_PRUNE_SCHEDULE', true),
-        'prune_on_upgrade' => env('LB_PRUNE_ON_UPGRADE', true),
     ],
 
     /*
@@ -526,9 +499,9 @@ return [
     | It only considers a statement that was kept on a sampled request, that
     | is a single read-only SELECT (no FOR UPDATE or FOR SHARE, no write inside
     | a CTE), that took at least min_duration_ms, and that runs on mysql,
-    | mariadb or pgsql. Each statement is explained at most once per interval,
-    | tracked in your default cache store so the interval holds across
-    | processes, or in the process itself when there is no cache store.
+    | mariadb or pgsql. Each statement is explained at most once per interval
+    | per process (under PHP-FPM, per request). That is tracked in memory, never
+    | in your cache.
     |
     | The EXPLAIN runs after the response has been sent, when the request
     | record is assembled, so it never delays the query or the response. A
@@ -839,9 +812,8 @@ return [
 
         /*
         | Maximum retry attempts for failed API calls
-        | Each retry uses exponential backoff (100ms, 200ms, 300ms)
-        | Only used while the retry buffer is disabled: with it, a batch
-        | refused with a 5xx is kept and sent again later instead.
+        | Each retry uses exponential backoff (100ms, 200ms, 300ms). After the
+        | last one the batch is dropped: nothing is kept to send later.
         | Default: 3 retries
         */
         'max_retries' => env('LB_MAX_RETRIES', 3),
@@ -991,26 +963,26 @@ return [
         'npm' => env('LB_CVE_NPM', true),
 
         /*
-        | How scans get triggered:
-        |   'request'  — piggyback on incoming HTTP requests. Detects composer.lock
-        |                changes ~immediately after deploy. Zero scheduler needed.
-        |   'schedule' — only via the daily scheduled command. Requires schedule:run.
-        |   'both'     — request-piggyback is the primary trigger; the scheduler
-        |                acts as a safety net for apps with no inbound traffic.
-        | Default: both.
+        | How scans get triggered. Only by the scheduled `larabug:scan`, which
+        | needs schedule:run. Run `php artisan larabug:scan` in your deploy to
+        | have a new lockfile scanned straight away.
+        |
+        | Deprecated: the request trigger ('request' and 'both') had to remember
+        | between requests when it last sent the lockfiles, and LaraBug keeps
+        | nothing in your application anymore. Both values are accepted and
+        | mean 'schedule'.
+        | Default: schedule
         */
-        'trigger' => env('LB_CVE_TRIGGER', 'both'),
+        'trigger' => env('LB_CVE_TRIGGER', 'schedule'),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Only used when trigger includes 'schedule' or 'both'.
+        | cron expression. Runs on every server.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 
         /*
-        | Hours to wait before re-scanning an unchanged composer.lock when
-        | triggered by request piggyback. Hash-change is detected immediately
-        | regardless; this only applies to the heartbeat for stale stacks.
+        | Deprecated with the request trigger: accepted and ignored.
         */
         'request_throttle_hours' => env('LB_CVE_REQUEST_THROTTLE_HOURS', 24),
 
@@ -1073,8 +1045,8 @@ return [
         'batch_size' => env('LB_LOGS_BATCH_SIZE', 50),
 
         /*
-        | Retries on a 5xx while the retry buffer is disabled. With it, the
-        | batch is kept and sent again later instead. A batch refused with a
+        | Attempts on a 5xx, after which the batch is dropped: nothing is kept
+        | to send later. A batch refused with a
         | 403 or 422 is never retried and stops collection for the rest of the
         | process. A 402 pauses it until the limit lifts, and a 429 keeps the
         | batch and sends it once the rate limit window has passed.
@@ -1101,11 +1073,10 @@ return [
         | whatever the application already sends them to.
         |
         | A deprecation fires on every call, so each one is sent once per
-        | interval (in seconds) with the number of occurrences it stands for.
-        | The count is kept in the cache store named below, the default store
-        | when null, so it holds across requests and processes. An `array` or
-        | `null` store is not shared between processes, and each process then
-        | sends its own record.
+        | interval (in seconds) per process, with the number of occurrences it
+        | stands for. Counted in memory, never in your cache: under PHP-FPM a
+        | request sends its own record. `cache_store` is deprecated, accepted
+        | and ignored.
         */
         'deprecations' => [
             'enabled' => env('LB_LOG_DEPRECATIONS', true),

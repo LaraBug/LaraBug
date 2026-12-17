@@ -6,6 +6,7 @@ use LaraBug\LaraBug;
 use Illuminate\Support\Facades\Route;
 use LaraBug\Tests\Mocks\LaraBugClient;
 use PHPUnit\Framework\Attributes\Test;
+use Orchestra\Testbench\Attributes\DefineEnvironment;
 
 class JavascriptReportTest extends TestCase
 {
@@ -111,24 +112,41 @@ class JavascriptReportTest extends TestCase
     }
 
     #[Test]
-    public function the_report_route_is_throttled()
+    public function the_report_route_keeps_nothing_in_the_applications_cache_by_default()
     {
-        $route = collect(Route::getRoutes()->getRoutes())
-            ->first(fn ($route) => $route->uri() === 'larabug-api/javascript-report');
+        $this->assertSame([], array_filter(
+            $this->reportRoute()->gatherMiddleware(),
+            fn (string $middleware) => str_starts_with($middleware, 'throttle')
+        ));
 
-        $this->assertNotNull($route);
-        $this->assertContains('throttle:60,1', $route->gatherMiddleware());
+        foreach (range(1, 61) as $attempt) {
+            $this->postJson('/larabug-api/javascript-report', ['message' => 'boom'])->assertOk();
+        }
     }
 
     #[Test]
-    public function it_stops_accepting_reports_once_the_limit_is_reached()
+    #[DefineEnvironment('throttleReports')]
+    public function the_application_can_put_laravels_throttle_in_front_of_the_report_route()
     {
         $this->app['config']['larabug.environments'] = [];
+
+        $this->assertContains('throttle:60,1', $this->reportRoute()->gatherMiddleware());
 
         foreach (range(1, 60) as $attempt) {
             $this->postJson('/larabug-api/javascript-report', ['message' => 'boom'])->assertOk();
         }
 
         $this->postJson('/larabug-api/javascript-report', ['message' => 'boom'])->assertStatus(429);
+    }
+
+    protected function throttleReports($app): void
+    {
+        $app['config']->set('larabug.report_throttle', '60,1');
+    }
+
+    protected function reportRoute(): \Illuminate\Routing\Route
+    {
+        return collect(Route::getRoutes()->getRoutes())
+            ->first(fn ($route) => $route->uri() === 'larabug-api/javascript-report');
     }
 }

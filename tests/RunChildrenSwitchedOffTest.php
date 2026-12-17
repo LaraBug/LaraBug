@@ -28,7 +28,6 @@ class RunChildrenSwitchedOffTest extends TestCase
 
         // The package's own scheduled commands would each start a process.
         $app['config']->set('larabug.jobs.depth.enabled', false);
-        $app['config']->set('larabug.retry_buffer.schedule', false);
         $app['config']->set('larabug.cve.enabled', false);
 
         $app->singleton(CommandBuffer::class, fn () => new class () extends CommandBuffer {

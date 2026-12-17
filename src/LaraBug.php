@@ -11,7 +11,6 @@ use LaraBug\Support\LimitBackoff;
 use LaraBug\Requests\TraceContext;
 use Illuminate\Support\Facades\App;
 use LaraBug\Requests\RequestMonitor;
-use Illuminate\Support\Facades\Cache;
 use LaraBug\Livewire\LivewireContext;
 use Illuminate\Foundation\Application;
 use LaraBug\Support\ExceptionGrouping;
@@ -37,6 +36,11 @@ class LaraBug
      * can't recursively trigger another capture and blow the stack.
      */
     private static bool $capturing = false;
+
+    /** @var array<string, int> Exception key => the epoch second its sleep ends, oldest first. */
+    private static array $sleepingUntil = [];
+
+    private static int $maxSleeping = 1000;
 
     public function __construct(Client $client)
     {
@@ -83,9 +87,8 @@ class LaraBug
 
         self::$capturing = true;
 
-        // Taken before anything else, so it is the moment of capture. Sent as
-        // is, a report kept in the retry buffer still lands at the time it
-        // happened rather than the time it was flushed.
+        // Taken before anything else, so it is the moment of capture, however
+        // long the report then takes to reach the server.
         $occurredAt = Carbon::now('UTC')->format('Y-m-d\TH:i:s.uP');
 
         try {
@@ -460,11 +463,15 @@ class LaraBug
 
     public function isSleepingException(array $data): bool
     {
-        if (config('larabug.sleep', 0) == 0) {
+        $sleep = (int) config('larabug.sleep', 0);
+
+        if ($sleep <= 0) {
             return false;
         }
 
-        return Cache::has($this->createExceptionString($data));
+        $key = $this->createExceptionString($data);
+
+        return (self::$sleepingUntil[$key] ?? 0) > Carbon::now()->getTimestamp();
     }
 
     private function createExceptionString(array $data): string
@@ -528,10 +535,39 @@ class LaraBug
         return null;
     }
 
+    /**
+     * Remember for this process that the exception was just reported, so a
+     * repeat within `sleep` seconds is not sent again. Kept in memory, never in
+     * the application's cache: across processes, the server groups repeats.
+     * Capped, so a long lived worker that sees endless distinct exceptions
+     * forgets the oldest rather than growing.
+     */
     public function addExceptionToSleep(array $data): bool
     {
-        $exceptionString = $this->createExceptionString($data);
+        $sleep = (int) config('larabug.sleep', 0);
 
-        return Cache::put($exceptionString, $exceptionString, config('larabug.sleep'));
+        if ($sleep <= 0) {
+            return false;
+        }
+
+        $key = $this->createExceptionString($data);
+
+        unset(self::$sleepingUntil[$key]);
+
+        self::$sleepingUntil[$key] = Carbon::now()->getTimestamp() + $sleep;
+
+        if (count(self::$sleepingUntil) > self::$maxSleeping) {
+            array_shift(self::$sleepingUntil);
+        }
+
+        return true;
+    }
+
+    /**
+     * @internal For tests, which share one process and its static state.
+     */
+    public static function forgetSleepingExceptions(): void
+    {
+        self::$sleepingUntil = [];
     }
 }

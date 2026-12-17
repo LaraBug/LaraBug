@@ -4,7 +4,6 @@ namespace LaraBug\Requests;
 
 use Throwable;
 use Illuminate\Database\Connection;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * Asks the database for the plan of a slow SELECT, so a statement that scans a
@@ -33,8 +32,10 @@ class QueryExplainer
      */
     protected array $pending = [];
 
-    /** @var array<string, int> When this process last claimed a statement, keyed by hash. */
-    protected array $claimedAt = [];
+    /** @var array<string, int> When this process last claimed a statement, keyed by hash, oldest first. */
+    protected static array $claimedAt = [];
+
+    protected static int $maxClaimed = 1000;
 
     protected bool $explaining = false;
 
@@ -147,31 +148,36 @@ class QueryExplainer
     }
 
     /**
-     * Whether this process may explain the statement now. The cache makes the
-     * interval hold across every process sharing it. The process keeps its own
-     * note as well, so a long-lived worker does not ask the cache again for
-     * every request, and so the interval still holds within one process when
-     * there is no cache store or it fails.
+     * Whether this process may explain the statement now. Kept in memory and
+     * never in the application's cache, so the interval holds per process:
+     * under PHP-FPM, per request. Capped, so a long lived worker forgets the
+     * statements it claimed longest ago rather than growing.
      */
     protected function claim(string $hash): bool
     {
         $now = now()->getTimestamp();
 
-        if (($this->claimedAt[$hash] ?? 0) > $now - $this->interval) {
+        if ((static::$claimedAt[$hash] ?? 0) > $now - $this->interval) {
             return false;
         }
 
-        $this->claimedAt[$hash] = $now;
+        unset(static::$claimedAt[$hash]);
 
-        if (! config('cache.default')) {
-            return true;
+        static::$claimedAt[$hash] = $now;
+
+        if (count(static::$claimedAt) > static::$maxClaimed) {
+            array_shift(static::$claimedAt);
         }
 
-        try {
-            return Cache::add("larabug:explain:{$hash}", 1, $this->interval);
-        } catch (Throwable) {
-            return true;
-        }
+        return true;
+    }
+
+    /**
+     * @internal For tests, which share one process and its static state.
+     */
+    public static function forgetClaims(): void
+    {
+        static::$claimedAt = [];
     }
 
     /**

@@ -101,7 +101,9 @@ class DeprecationBuffer
 
     /**
      * The end of a request. What is not sent goes to the shared count, since a
-     * PHP-FPM process forgets it from here.
+     * PHP-FPM process forgets it from here. Without a shared count it is sent,
+     * unless the process outlives the request, as under Octane, where it waits
+     * for the interval like in a worker.
      */
     public function terminate(): void
     {
@@ -112,10 +114,21 @@ class DeprecationBuffer
 
             if ($this->shared) {
                 $this->carry($fingerprint);
+
+                continue;
+            }
+
+            if ($this->deprecations[$fingerprint]['count'] > 0 && ! $this->outlivesTheRequest()) {
+                $this->send($fingerprint);
             }
         }
 
         $this->flushLogs();
+    }
+
+    protected function outlivesTheRequest(): bool
+    {
+        return (bool) ($_SERVER['LARAVEL_OCTANE'] ?? $_ENV['LARAVEL_OCTANE'] ?? getenv('LARAVEL_OCTANE'));
     }
 
     /**
