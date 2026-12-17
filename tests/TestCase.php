@@ -9,6 +9,7 @@ use LaraBug\Http\Compression;
 use LaraBug\Http\RetryBuffer;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Support\LimitBackoff;
+use LaraBug\Cve\InstalledPackages;
 use LaraBug\Requests\TraceContext;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Application;
@@ -38,6 +39,9 @@ class TestCase extends \Orchestra\Testbench\TestCase
 
         // The same for the report filter.
         LaraBug::filterReportsUsing(null);
+
+        // And for what the server asked for and was sent.
+        InstalledPackages::reset();
 
         // A directory of its own per test, so an event one test failed to send
         // is never flushed by the next one, nor left in the testbench skeleton.

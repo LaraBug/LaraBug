@@ -937,6 +937,13 @@ return [
     | Independent of error and queue tracking — you can install LaraBug just
     | for vulnerability scanning if you want.
     |
+    | Every send also carries a fingerprint of the Composer packages installed
+    | (X-LaraBug-Packages). When the server has not scanned that list in the
+    | last day it asks for it, and the list goes out once, after the request,
+    | between two jobs or when a command ends. Read from Composer's record of
+    | what it installed, so nothing is read from disk, stored or scheduled.
+    | `include_dev` and `environment` below apply to it too.
+    |
     */
     'cve' => [
         /*

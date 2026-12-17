@@ -23,6 +23,7 @@ use LaraBug\Console\RunListeners;
 use LaraBug\Queue\DispatchMacros;
 use LaraBug\Commands\FlushCommand;
 use LaraBug\Console\CommandBuffer;
+use LaraBug\Cve\InstalledPackages;
 use LaraBug\Queue\JobTracePayload;
 use LaraBug\Requests\RequestBuffer;
 use Illuminate\Queue\Events\Looping;
@@ -212,6 +213,30 @@ class ServiceProvider extends BaseServiceProvider
         $this->registerScheduledCommands();
 
         $this->registerCveScan();
+
+        $this->registerInstalledPackages();
+    }
+
+    /**
+     * Send the installed packages when the server asked for them, once the
+     * work under way is done: after a request, or between two jobs. A command
+     * sends them when its process ends.
+     */
+    protected function registerInstalledPackages(): void
+    {
+        if (! config('larabug.cve.enabled', true)) {
+            return;
+        }
+
+        $send = function (): void {
+            if (InstalledPackages::requested()) {
+                InstalledPackages::sendIfRequested($this->app->make(Client::class));
+            }
+        };
+
+        $this->app->terminating($send);
+
+        $this->app['events']->listen(Looping::class, $send);
     }
 
     protected function registerBuffers(): void

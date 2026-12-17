@@ -6,6 +6,7 @@ use Exception;
 use GuzzleHttp\ClientInterface;
 use LaraBug\Support\SdkVersion;
 use LaraBug\Requests\Traceparent;
+use LaraBug\Cve\InstalledPackages;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TransferException;
@@ -199,6 +200,8 @@ class Client
             $compression->learnFrom($response);
 
             if (! $refused) {
+                InstalledPackages::noteAnswer($response, $this);
+
                 return $response;
             }
         }
@@ -206,6 +209,8 @@ class Client
         $response = $this->post(['body' => $json, ...$options]);
 
         $compression->learnFrom($response);
+
+        InstalledPackages::noteAnswer($response, $this);
 
         return $response;
     }
@@ -256,14 +261,17 @@ class Client
      */
     protected function headers(): array
     {
-        return [
+        return array_filter([
             'Authorization' => 'Bearer '.$this->login,
             'Content-Type' => 'application/json',
             'Accept' => 'application/json',
             'User-Agent' => 'LaraBug-Package/'.SdkVersion::version(),
             'X-LaraBug-Sdk' => SdkVersion::header(),
             'traceparent' => Traceparent::forCurrentTrace(),
-        ];
+            // What the application runs, so the server can ask for the list
+            // when it has not scanned it lately. See InstalledPackages.
+            'X-LaraBug-Packages' => InstalledPackages::fingerprint(),
+        ], fn (?string $value) => $value !== null);
     }
 
     public function getGuzzleHttpClient(): ClientInterface
