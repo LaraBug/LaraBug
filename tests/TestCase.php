@@ -4,6 +4,7 @@ namespace LaraBug\Tests;
 
 use Closure;
 use LaraBug\LaraBug;
+use LaraBug\Http\AskedSends;
 use LaraBug\ServiceProvider;
 use LaraBug\Http\Compression;
 use LaraBug\Http\RetryBuffer;
@@ -42,6 +43,7 @@ class TestCase extends \Orchestra\Testbench\TestCase
 
         // And for what the server asked for and was sent.
         InstalledPackages::reset();
+        AskedSends::reset();
 
         // A directory of its own per test, so an event one test failed to send
         // is never flushed by the next one, nor left in the testbench skeleton.

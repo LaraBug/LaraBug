@@ -160,7 +160,7 @@ Job tracking is on by default and reports failures at full rate regardless of `j
 
 Filter volume with `jobs.only_queues`, `jobs.ignore_queues` and `jobs.ignore_jobs` before reaching for `sample_rate`.
 
-A queue whose workers have stopped sends no job records at all, so the scheduler also measures queue depth once a minute (`jobs.depth`). It measures the default connection's queue and every queue Horizon supervises in the current environment. Set `jobs.depth.queues` to a list of `connection:queue` strings, such as `['redis:default', 'redis:emails']`, to measure exactly those instead.
+A queue whose workers have stopped sends no job records at all, so queue depth is measured too (`jobs.depth`): the server asks for a sample at most once a minute, in its answer to anything the application sends. The package schedules nothing; do not add its commands to the application's schedule. It measures the default connection's queue and every queue Horizon supervises in the current environment. Set `jobs.depth.queues` to a list of `connection:queue` strings, such as `['redis:default', 'redis:emails']`, to measure exactly those instead.
 
 ## Tracing across applications
 

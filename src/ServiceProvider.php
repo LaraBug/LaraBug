@@ -7,7 +7,7 @@ namespace LaraBug;
 use Throwable;
 use SplObjectStorage;
 use LaraBug\Http\Client;
-use LaraBug\Http\RetryBuffer;
+use LaraBug\Http\AskedSends;
 use LaraBug\Logger\LogBuffer;
 use LaraBug\Queue\JobMonitor;
 use LaraBug\Requests\Sampler;
@@ -22,7 +22,6 @@ use LaraBug\Console\RunListeners;
 use LaraBug\Queue\DispatchMacros;
 use LaraBug\Commands\FlushCommand;
 use LaraBug\Console\CommandBuffer;
-use LaraBug\Cve\InstalledPackages;
 use LaraBug\Queue\JobTracePayload;
 use LaraBug\Requests\RequestBuffer;
 use Illuminate\Queue\Events\Looping;
@@ -39,9 +38,7 @@ use Illuminate\Foundation\AliasLoader;
 use LaraBug\Requests\RequestListeners;
 use LaraBug\Commands\QueueDepthCommand;
 use LaraBug\Livewire\LivewireListeners;
-use Illuminate\Console\Scheduling\Event;
 use LaraBug\Console\ScheduledTaskBuffer;
-use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Queue\Events\WorkerStopping;
 use LaraBug\Console\ScheduledTaskListeners;
 use LaraBug\Http\Middleware\CaptureRequest;
@@ -209,25 +206,19 @@ class ServiceProvider extends BaseServiceProvider
 
         $this->registerConsoleListeners();
 
-        $this->registerScheduledCommands();
-
-        $this->registerInstalledPackages();
+        $this->registerAskedSends();
     }
 
     /**
-     * Send the installed packages when the server asked for them, once the
-     * work under way is done: after a request, or between two jobs. A command
-     * sends them when its process ends.
+     * Send what the server asked for in its answers (the installed packages, a
+     * queue depth sample) once the work under way is done: after a request, or
+     * between two jobs. A command sends it when its process ends.
      */
-    protected function registerInstalledPackages(): void
+    protected function registerAskedSends(): void
     {
-        if (! config('larabug.cve.enabled', true)) {
-            return;
-        }
-
         $send = function (): void {
-            if (InstalledPackages::requested()) {
-                InstalledPackages::sendIfRequested($this->app->make(Client::class));
+            if (AskedSends::hasPending()) {
+                AskedSends::sendPending($this->app->make(Client::class));
             }
         };
 
@@ -357,44 +348,6 @@ class ServiceProvider extends BaseServiceProvider
     }
 
     /**
-     * The commands the scheduler runs for this package, added once the
-     * schedule is asked for.
-     */
-    protected function registerScheduledCommands(): void
-    {
-        // A queue whose workers have stopped is one no worker reports on, so its
-        // depth is read from the scheduler instead. On one server, because the
-        // queues are shared and one sample a minute says all there is to say.
-        // Released after five minutes rather than a day, so a sampler that died
-        // holding the lock does not stop sampling until tomorrow.
-        if (config('larabug.jobs.depth.enabled', true)) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule
-                    ->command('larabug:queue-depth')
-                    ->everyMinute()
-                    ->withoutOverlapping(5)
-                    ->onOneServer();
-            });
-        }
-
-        // Events kept while the server could not take them go out again on the
-        // next send that succeeds, and from here for an application that has
-        // nothing else to send. Checked before the scheduler starts a process,
-        // so an empty buffer costs nothing. On every server, not one: each one
-        // keeps its own buffer on its own disk. Not withoutOverlapping either,
-        // since that mutex is shared between servers through the cache. The
-        // buffer's own lock keeps two flushes on one server apart.
-        if (config('larabug.retry_buffer.enabled', true) && config('larabug.retry_buffer.schedule', true)) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-                $schedule
-                    ->command('larabug:flush')
-                    ->everyMinute()
-                    ->when(fn () => RetryBuffer::fromConfig()?->hasEntries() ?? false);
-            });
-        }
-    }
-
-    /**
      * Whether this execution is a request being recorded. A console process
      * never is, however the config reads: nothing would ever flush it.
      */
@@ -472,16 +425,6 @@ class ServiceProvider extends BaseServiceProvider
             // An application whose 'livewire' binding is something else
             // entirely simply does not get component monitoring.
         }
-    }
-
-    protected function applyCadence(Event $event, string $cadence): void
-    {
-        match (strtolower($cadence)) {
-            'hourly' => $event->hourly(),
-            'twice-daily', 'twicedaily' => $event->twiceDaily(),
-            'daily' => $event->daily(),
-            default => $event->cron($cadence),
-        };
     }
 
     /**

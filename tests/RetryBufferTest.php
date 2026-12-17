@@ -20,7 +20,6 @@ use PHPUnit\Framework\Attributes\Test;
 use Psr\Http\Message\RequestInterface;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
-use Illuminate\Console\Scheduling\Schedule;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 class RetryBufferTest extends TestCase
@@ -905,25 +904,6 @@ class RetryBufferTest extends TestCase
         $this->artisan('larabug:flush')
             ->expectsOutput('[LaraBug] Nothing is waiting to be sent')
             ->assertExitCode(0);
-    }
-
-    #[Test]
-    public function the_flush_is_scheduled_every_minute_on_every_server_while_something_is_waiting()
-    {
-        $events = array_values(array_filter(
-            $this->app->make(Schedule::class)->events(),
-            fn ($event) => str_contains((string) $event->command, 'larabug:flush')
-        ));
-
-        $this->assertCount(1, $events);
-        $this->assertSame('* * * * *', $events[0]->expression);
-        $this->assertFalse($events[0]->onOneServer);
-        $this->assertFalse($events[0]->withoutOverlapping);
-        $this->assertFalse($events[0]->filtersPass($this->app));
-
-        $this->writeEntry(time() - 10, ['type' => 'logs_batch', 'number' => 1]);
-
-        $this->assertTrue($events[0]->filtersPass($this->app));
     }
 
     /**

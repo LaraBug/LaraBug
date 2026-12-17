@@ -21,23 +21,14 @@ class BootTest extends TestCase
     }
 
     #[Test]
-    public function the_commands_are_scheduled_once_the_schedule_is_asked_for()
+    public function nothing_is_added_to_the_applications_schedule()
     {
         $commands = array_map(
-            fn (Event $event) => $event->command,
+            fn (Event $event) => (string) $event->command,
             $this->app->make(Schedule::class)->events()
         );
 
-        foreach (['larabug:queue-depth', 'larabug:flush'] as $command) {
-            $this->assertCount(
-                1,
-                array_filter($commands, fn (?string $scheduled) => str_contains((string) $scheduled, $command)),
-                "{$command} is scheduled once"
-            );
-        }
-
-        // The server asks for the installed packages instead.
-        $this->assertSame([], array_filter($commands, fn (?string $scheduled) => str_contains((string) $scheduled, 'larabug:scan')));
+        $this->assertSame([], array_values(array_filter($commands, fn (string $command) => str_contains($command, 'larabug:'))));
     }
 
     #[Test]

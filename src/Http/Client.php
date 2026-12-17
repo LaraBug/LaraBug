@@ -7,6 +7,7 @@ use GuzzleHttp\ClientInterface;
 use LaraBug\Support\SdkVersion;
 use LaraBug\Requests\Traceparent;
 use LaraBug\Cve\InstalledPackages;
+use LaraBug\Queue\QueueDepthReport;
 use Psr\Http\Message\ResponseInterface;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TransferException;
@@ -200,7 +201,7 @@ class Client
             $compression->learnFrom($response);
 
             if (! $refused) {
-                InstalledPackages::noteAnswer($response, $this);
+                AskedSends::noteAnswer($response, $this);
 
                 return $response;
             }
@@ -210,7 +211,7 @@ class Client
 
         $compression->learnFrom($response);
 
-        InstalledPackages::noteAnswer($response, $this);
+        AskedSends::noteAnswer($response, $this);
 
         return $response;
     }
@@ -271,6 +272,9 @@ class Client
             // What the application runs, so the server can ask for the list
             // when it has not scanned it lately. See InstalledPackages.
             'X-LaraBug-Packages' => InstalledPackages::fingerprint(),
+            // That the server may ask this application for a queue depth
+            // sample. See QueueDepthReport.
+            'X-LaraBug-Queue-Depth' => QueueDepthReport::canSample() ? '1' : null,
         ], fn (?string $value) => $value !== null);
     }
 

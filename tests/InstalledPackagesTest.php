@@ -7,6 +7,7 @@ namespace LaraBug\Tests;
 use LaraBug\Http\Client;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\HandlerStack;
+use LaraBug\Http\AskedSends;
 use GuzzleHttp\Psr7\Response;
 use LaraBug\Cve\InstalledPackages;
 use Illuminate\Queue\Events\Looping;
@@ -137,6 +138,6 @@ class InstalledPackagesTest extends TestCase
         $this->app->terminate();
 
         $this->assertCount(1, $this->sent);
-        $this->assertFalse(InstalledPackages::requested());
+        $this->assertFalse(AskedSends::hasPending());
     }
 }
