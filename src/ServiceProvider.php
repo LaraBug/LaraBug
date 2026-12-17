@@ -4,8 +4,11 @@ namespace LaraBug;
 
 use LaraBug\Queue\DispatchMacros;
 use Monolog\Logger;
+use LaraBug\Support\SdkCache;
 use LaraBug\Commands\ScanCommand;
 use LaraBug\Commands\TestCommand;
+use LaraBug\Commands\PruneCommand;
+use LaraBug\Support\StoragePruner;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\Blade;
@@ -40,6 +43,7 @@ class ServiceProvider extends BaseServiceProvider
         $this->commands([
             TestCommand::class,
             ScanCommand::class,
+            PruneCommand::class,
         ]);
 
         // Map any routes
@@ -59,6 +63,17 @@ class ServiceProvider extends BaseServiceProvider
         if (config('larabug.jobs.track_jobs', true)) {
             $this->app['events']->subscribe(\LaraBug\Queue\JobEventSubscriber::class);
         }
+
+        // Laravel's file cache only deletes an expired entry when its key is read
+        // again, so LaraBug clears its own, and what earlier versions left there,
+        // after one request or command in a hundred.
+        $this->app->terminating(function () {
+            try {
+                $this->app->make(StoragePruner::class)->pruneAfterTermination();
+            } catch (Throwable $e) {
+                // Never let cleaning up break the user's app.
+            }
+        });
 
         // CVE triggers
         if (config('larabug.cve.enabled', false)) {
@@ -196,6 +211,14 @@ class ServiceProvider extends BaseServiceProvider
                 config('larabug.project_key', 'project_key')
             );
         });
+
+        // The trigger's last sent hash goes where LaraBug's other entries go, so on
+        // the file cache driver it lands in the directory StoragePruner cleans.
+        $this->app->when(\LaraBug\Cve\RequestTrigger::class)
+            ->needs(\Illuminate\Contracts\Cache\Repository::class)
+            ->give(function () {
+                return SdkCache::repository();
+            });
 
         // Register the main LaraBug instance
         $this->app->singleton('larabug', function ($app) {

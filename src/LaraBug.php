@@ -4,10 +4,10 @@ namespace LaraBug;
 
 use Throwable;
 use LaraBug\Http\Client;
+use LaraBug\Support\SdkCache;
 use LaraBug\Filters\DataFilter;
-use Illuminate\Support\Str;
+use LaraBug\Support\StoragePruner;
 use Illuminate\Support\Facades\App;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Session;
 
@@ -331,7 +331,7 @@ class LaraBug
             return false;
         }
 
-        return Cache::has($this->createExceptionString($data));
+        return SdkCache::repository()->has($this->createExceptionString($data));
     }
 
     /**
@@ -387,6 +387,17 @@ class LaraBug
     {
         $exceptionString = $this->createExceptionString($data);
 
-        return Cache::put($exceptionString, $exceptionString, config('larabug.sleep'));
+        try {
+            $stored = SdkCache::repository()->put($exceptionString, $exceptionString, config('larabug.sleep'));
+        } catch (Throwable $exception) {
+            // The report has gone out by now. A cache that cannot be written to,
+            // such as one on a read-only filesystem, must not turn it into a
+            // failed one.
+            return false;
+        }
+
+        app(StoragePruner::class)->pruneIfDue();
+
+        return $stored;
     }
 }
