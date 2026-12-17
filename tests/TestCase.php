@@ -36,6 +36,9 @@ class TestCase extends \Orchestra\Testbench\TestCase
         // registering it would otherwise fingerprint every report after it.
         ExceptionGrouping::fingerprintUsing(null);
 
+        // The same for the report filter.
+        LaraBug::filterReportsUsing(null);
+
         // What a server said about gzip, the exceptions just reported and the
         // statements just explained are remembered for the process, so they
         // would otherwise carry from one test into the next.
