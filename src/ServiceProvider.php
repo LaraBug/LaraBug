@@ -206,15 +206,18 @@ class ServiceProvider extends BaseServiceProvider
         // see LocalFiles: daily on every server, each keeping its own files,
         // and after every composer install or update, which runs
         // package:discover, so files an earlier version left go with the
-        // upgrade.
-        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
-            $schedule
-                ->command('larabug:flush --prune')
-                ->daily()
-                ->when(fn () => LocalFiles::exist());
-        });
+        // upgrade. Each can be switched off, for teams that keep a package
+        // out of their schedule or out of their deploys.
+        if (config('larabug.local_files.schedule_prune', true)) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+                $schedule
+                    ->command('larabug:flush --prune')
+                    ->daily()
+                    ->when(fn () => LocalFiles::exist());
+            });
+        }
 
-        if ($this->app->runningInConsole()) {
+        if (config('larabug.local_files.prune_on_upgrade', true) && $this->app->runningInConsole()) {
             $this->app['events']->listen(CommandFinished::class, function (CommandFinished $event) {
                 if ($event->command === 'package:discover') {
                     LocalFiles::prune();

@@ -134,6 +134,15 @@ php artisan larabug:flush --prune --dry-run   # list what would be removed
 php artisan larabug:flush --prune --all       # remove everything the SDK keeps, unsent events included
 ```
 
+The daily prune is added to your schedule, so it shows up in `schedule:list`. To keep the package out of your schedule, or out of your deploys, switch either off and run the command yourself when you want to:
+
+```
+LB_PRUNE_SCHEDULE=false      # no daily larabug:flush --prune in your schedule
+LB_PRUNE_ON_UPGRADE=false    # no prune after composer install or update
+```
+
+With the daily prune off, the retry buffer still stays within its bounds, since every write and every flush trims it. What goes stale without the prune is small: the lock, a pause long run out, a buffer you switched off or moved, and state files that no longer hold.
+
 To keep nothing on disk at all, switch off the retry buffer (`LB_RETRY_BUFFER_ENABLED=false`), compression (`LB_COMPRESS=false`) and the request trigger of the CVE check (`LB_CVE_TRIGGER=schedule`), then run `php artisan larabug:flush --prune --all` once. Every write is best effort: on a read only filesystem the SDK keeps working and keeps nothing.
 
 The SDK also puts a few short lived entries in your application's cache: the `sleep` window per exception, the EXPLAIN interval per query, the deprecation counters and the CVE check's last sent hashes. With the `file` cache driver, Laravel only deletes an expired entry when it is read again, so those stay in `storage/framework/cache` like any other expired entry of your application.

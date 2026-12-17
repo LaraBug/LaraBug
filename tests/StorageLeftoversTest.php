@@ -23,6 +23,7 @@ use LaraBug\Console\ScheduledTaskListeners;
 use Illuminate\Console\Events\CommandFinished;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
+use Orchestra\Testbench\Attributes\DefineEnvironment;
 
 class StorageLeftoversTest extends TestCase
 {
@@ -468,6 +469,56 @@ class StorageLeftoversTest extends TestCase
     }
 
     #[Test]
+    #[DefineEnvironment('withoutTheScheduledPrune')]
+    public function the_prune_is_left_out_of_the_schedule_when_switched_off()
+    {
+        $commands = array_map(fn ($event) => (string) $event->command, $this->app->make(Schedule::class)->events());
+
+        $this->assertSame([], array_filter($commands, fn (string $command) => str_ends_with($command, 'larabug:flush --prune')));
+        $this->assertCount(1, array_filter($commands, fn (string $command) => str_ends_with($command, 'larabug:flush')));
+    }
+
+    #[Test]
+    #[DefineEnvironment('withoutTheScheduledPrune')]
+    public function an_upgrade_still_prunes_when_only_the_schedule_is_switched_off()
+    {
+        $old = $this->entry(time() - 86400 * 2);
+
+        $this->app['events']->dispatch(new CommandFinished('package:discover', new ArrayInput([]), new NullOutput(), 0));
+
+        $this->assertFileDoesNotExist($old);
+    }
+
+    #[Test]
+    #[DefineEnvironment('withoutThePruneOnUpgrade')]
+    public function an_upgrade_prunes_nothing_when_switched_off()
+    {
+        $old = $this->entry(time() - 86400 * 2);
+
+        $this->app['events']->dispatch(new CommandFinished('package:discover', new ArrayInput([]), new NullOutput(), 0));
+
+        $this->assertFileExists($old);
+        $this->assertCount(1, array_filter(
+            $this->app->make(Schedule::class)->events(),
+            fn ($event) => str_ends_with((string) $event->command, 'larabug:flush --prune')
+        ));
+    }
+
+    #[Test]
+    #[DefineEnvironment('withoutThePruneOnUpgrade')]
+    #[DefineEnvironment('withoutTheScheduledPrune')]
+    public function the_command_still_prunes_with_both_switched_off()
+    {
+        $old = $this->entry(time() - 86400 * 2);
+
+        $this->artisan('larabug:flush --prune')
+            ->expectsOutput('[LaraBug] Removed 1 file')
+            ->assertExitCode(0);
+
+        $this->assertFileDoesNotExist($old);
+    }
+
+    #[Test]
     public function the_scheduled_prune_is_not_reported_as_a_scheduled_task()
     {
         $prune = array_values(array_filter(
@@ -583,6 +634,16 @@ class StorageLeftoversTest extends TestCase
 
         $this->assertSame([], glob("{$this->buffer}/*.tmp"));
         $this->assertLessThanOrEqual(20, count(glob("{$this->buffer}/*.json")));
+    }
+
+    protected function withoutTheScheduledPrune($app): void
+    {
+        $app['config']->set('larabug.local_files.schedule_prune', false);
+    }
+
+    protected function withoutThePruneOnUpgrade($app): void
+    {
+        $app['config']->set('larabug.local_files.prune_on_upgrade', false);
     }
 
     /** @var array<int, array{request: \Psr\Http\Message\RequestInterface}> */

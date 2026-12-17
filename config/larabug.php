@@ -266,6 +266,27 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Local files
+    |--------------------------------------------------------------------------
+    |
+    | Everything the package keeps on disk lives in storage/larabug (the retry
+    | buffer, what the server said about gzip, and when the lockfiles last
+    | looked unchanged). `larabug:flush --prune` removes what is no longer
+    | needed, and runs on its own in two ways.
+    |
+    | schedule_prune adds it to the application's schedule, daily on every
+    | server, so it shows up in `schedule:list`. prune_on_upgrade runs it
+    | after `package:discover`, which composer runs on every install and
+    | update. Switch either off and run the command yourself instead.
+    |
+    */
+    'local_files' => [
+        'schedule_prune' => env('LB_PRUNE_SCHEDULE', true),
+        'prune_on_upgrade' => env('LB_PRUNE_ON_UPGRADE', true),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Job Monitoring Configuration
     |--------------------------------------------------------------------------
     |
