@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\Session;
 use Psr\Http\Message\ResponseInterface;
+use LaraBug\Filters\SensitiveRequestData;
 
 class LaraBug
 {
@@ -255,9 +256,11 @@ class LaraBug
                 'PHP_VERSION' => PHP_VERSION,
             ],
             'OLD' => $this->filterVariables(Request::hasSession() ? Request::old() : []),
-            'COOKIE' => $this->filterVariables(Request::cookie()),
+            // The session and "remember me" cookies, and the headers that
+            // carry them or a key, are someone's login: never sent.
+            'COOKIE' => $this->filterVariables(SensitiveRequestData::cookies(Request::cookie(), '***')),
             'SESSION' => $this->filterVariables(Request::hasSession() ? Session::all() : []),
-            'HEADERS' => $this->filterVariables(Request::header()),
+            'HEADERS' => $this->filterVariables(SensitiveRequestData::headers(Request::header(), '***')),
             'PARAMETERS' => $this->filterVariables($this->filterParameterValues(Request::all())),
         ];
 

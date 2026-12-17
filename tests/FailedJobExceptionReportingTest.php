@@ -108,6 +108,7 @@ class FailedJobExceptionReportingTest extends TestCase
     {
         $this->app->instance('request', Request::create('/checkout', 'POST', server: [
             'HTTP_AUTHORIZATION' => 'Bearer secret',
+            'HTTP_COOKIE' => 'laravel_session=abc',
             'HTTP_X_CHECKOUT_STEP' => 'payment',
         ]));
 
@@ -123,6 +124,7 @@ class FailedJobExceptionReportingTest extends TestCase
 
         $this->assertSame(['payment'], $headers['x-checkout-step']);
         $this->assertSame('***', $headers['authorization']);
+        $this->assertSame('***', $headers['cookie']);
     }
 
     #[Test]

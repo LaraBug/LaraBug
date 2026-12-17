@@ -2,8 +2,8 @@
 
 namespace LaraBug\Tests;
 
-use RuntimeException;
 use LaraBug\LaraBug;
+use RuntimeException;
 use Illuminate\Support\Facades\Auth;
 use LaraBug\Tests\Mocks\LaraBugClient;
 use PHPUnit\Framework\Attributes\Test;

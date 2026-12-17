@@ -10,6 +10,7 @@ use Illuminate\Contracts\Queue\Job;
 use LaraBug\Support\ExceptionGrouping;
 use Illuminate\Support\Facades\Request;
 use LaraBug\Support\ExceptionReporting;
+use LaraBug\Filters\SensitiveRequestData;
 
 class JobMonitor
 {
@@ -213,7 +214,9 @@ class JobMonitor
             return [];
         }
 
-        return (new DataFilter($this->config['blacklist'] ?? []))->filterVariables(Request::header());
+        return (new DataFilter($this->config['blacklist'] ?? []))->filterVariables(
+            SensitiveRequestData::headers(Request::header(), '***')
+        );
     }
 
     public function trackJobReleased(Job $job, ?int $backoff): void
