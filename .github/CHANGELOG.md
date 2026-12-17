@@ -4,11 +4,11 @@ All notable changes to `larabug` will be documented in this file
 
 ## Unreleased
 
-- Delete the sleep markers LaraBug leaves in the file cache. Laravel's file cache only deletes an expired entry when the same key is read again, so the marker of every exception that did not come back stayed in `storage/framework/cache/data` for good. LaraBug's cache entries now live in one directory, `larabug` inside the cache directory, which is pruned of expired entries and kept within 1,000 entries and 1 MB. On other cache drivers nothing changes.
-- The CVE trigger's last sent hash and back off move into that directory too, so they are removed once CVE scanning is turned off.
-- Leftovers of earlier 3.x versions (sleep markers in both key formats, and the CVE trigger's keys) are found among the application's cache files and deleted automatically, at most once a month, and by `php artisan larabug:prune`. `--dry-run` lists them without deleting anything.
-- A cache that cannot be written to, such as one on a read-only filesystem, no longer turns a report that was delivered into a failed one.
-- The README says what LaraBug keeps on disk, for how long, and how to turn it off.
+- LaraBug keeps nothing in the application any more: no files and no cache entries. On the file cache driver Laravel only deletes an expired entry when the same key is read again, so the sleep marker of every exception that did not come back stayed in `storage/framework/cache/data` for good.
+- Reported exceptions are remembered in memory for `sleep` seconds, up to the last 1,000, for the life of the PHP process. Under Octane and in queue workers that spans requests and jobs. Under PHP-FPM it only holds back a repeat within the same request.
+- The CVE scan no longer runs on incoming requests, since that needed the cache to remember the last scan between requests. It runs from the scheduler and from `php artisan larabug:scan`. The scheduled scan no longer uses `withoutOverlapping()` or `onOneServer()`, which keep their mutex in the cache. `cve.trigger` and `cve.request_throttle_hours` no longer do anything.
+- What earlier 3.x versions left in the file cache (sleep markers in both key formats, and the CVE scan's keys) is deleted after `package:discover`, so after every `composer install` and `composer update`, and by `php artisan larabug:prune`. `--dry-run` lists the files without deleting them. Only files that are provably LaraBug's go.
+- Require `guzzlehttp/guzzle` `^7.19.1`. Guzzle 6 is end of life, and every Guzzle 7 release before 7.19.1 has a known advisory. 7.19.1 still runs on PHP 7.2.5 and up.
 
 ## 3.8.4
 

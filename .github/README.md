@@ -48,26 +48,22 @@ Finally, add `larabug` to your default log stack in `config/logging.php`:
 
 That's it. Every unhandled exception, and every failed queue job, now reports to LaraBug automatically.
 
-## What LaraBug keeps on disk
+## What LaraBug keeps in your application
 
-LaraBug writes no files of its own. It keeps a few small entries in your application's cache, and only the file cache driver turns those into files. They all live in one directory, `larabug` inside the cache directory (`storage/framework/cache/data/larabug` by default):
+Nothing. LaraBug writes no files and keeps no entries in your application's cache.
 
-* A sleep marker for every exception it reports, so a repeat within `sleep` seconds (60 by default) is not sent again. Each is under 100 bytes and expires after those seconds.
-* The hash of the last `composer.lock` sent for a CVE scan, kept for `request_throttle_hours` (24 by default), and a one hour pause after LaraBug answers that the project has CVE scanning off.
-* Two entries that record when LaraBug last cleaned up.
+* It remembers the exceptions it reported for `sleep` seconds (60 by default) in memory, up to the last 1,000, so a repeat is not sent again. That memory lasts as long as the PHP process. Under Octane or in a queue worker that covers every request or job the process handles. Under PHP-FPM every request starts empty, so only a repeat within the same request is held back. Set `'sleep' => 0` in `config/larabug.php` to turn it off.
+* The CVE scan runs from the scheduler (`schedule:run`), or from `php artisan larabug:scan`, which a deploy script can call. It takes no overlap or one server lock, since both live in the cache. LaraBug answers a scan of an unchanged `composer.lock` as skipped.
+* The one entry in your cache comes from Laravel itself: the JavaScript report route (`/larabug-api/javascript-report`) is rate limited with Laravel's `throttle` middleware, which counts requests per client in the cache.
 
-Laravel's file cache only deletes an expired entry when the same key is read again, which for a one off exception never happens. So LaraBug deletes its expired entries itself, at most once a minute while it is writing markers, and otherwise after one request or command in a hundred. Each cleanup also brings the directory back within 1,000 entries and 1 MB (the oldest go first), and removes the subdirectories it empties.
-
-Earlier 3.x versions kept these entries among your application's own cache files, where nothing removed them. The first cleanup after upgrading finds and deletes them, and repeats that search once a month. To do it yourself:
+Versions up to 3.8.4 kept a sleep marker for every reported exception, and the CVE scan's last sent hash, in your application's cache. On the file cache driver those stayed in `storage/framework/cache/data` for good, since Laravel only deletes an expired file when the same key is read again. They are deleted after every `composer install` and `composer update` (when Composer runs `package:discover`). To see or delete them yourself:
 
 ```bash
 php artisan larabug:prune --dry-run
 php artisan larabug:prune
 ```
 
-The first lists what would be deleted, the second deletes it. Neither touches your application's own cache entries: an old sleep marker is only recognised when its content matches its file name.
-
-To keep nothing on disk, use a cache driver that expires entries itself, such as Redis, Memcached or DynamoDB. Or set `'sleep' => 0` in `config/larabug.php` to stop the markers (every repeat of an exception is then sent) and `LB_CVE_ENABLED=false` to stop the CVE entries.
+Only files that are provably LaraBug's go: a sleep marker's content has to be its own key, and its file name the sha1 of that key. Your application's own cache entries are never touched.
 
 ## Documentation
 
