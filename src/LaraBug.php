@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LaraBug;
 
+use Closure;
 use Throwable;
 use Carbon\Carbon;
 use LaraBug\Http\Client;
@@ -42,6 +43,9 @@ class LaraBug
      */
     private static bool $capturing = false;
 
+    /** @var (Closure(array<string, mixed>, Throwable): (array<string, mixed>|null))|null */
+    private static ?Closure $reportFilter = null;
+
     public function __construct(Client $client)
     {
         $this->client = $client;
@@ -76,6 +80,23 @@ class LaraBug
         ExceptionGrouping::fingerprintUsing($callback);
     }
 
+    /**
+     * Change or drop an exception report before it is sent. The callback
+     * receives the report and the throwable, and returns the report to send,
+     * or null to send nothing. A callback that throws sends nothing either: a
+     * filter that is there to remove something must not let it through by
+     * failing. Pass null to remove the callback.
+     *
+     * @param (callable(array<string, mixed>, Throwable): (array<string, mixed>|null))|null $callback
+     */
+    public static function filterReportsUsing(?callable $callback): void
+    {
+        self::$reportFilter = $callback === null ? null : Closure::fromCallable($callback);
+    }
+
+    /**
+     * @param  array<string, mixed>  $customData
+     */
     public function handle(Throwable $exception, string $fileType = 'php', array $customData = []): mixed
     {
         // Drop any capture that re-enters while another capture is still in flight.
@@ -149,7 +170,13 @@ class LaraBug
                 $data = [...$data, ...ExceptionGrouping::fields($exception)];
             }
 
-            $rawResponse = $this->logError($data, $occurredAt);
+            $report = self::$reportFilter === null ? $data : (self::$reportFilter)($data, $exception);
+
+            if (! is_array($report)) {
+                return false;
+            }
+
+            $rawResponse = $this->logError($report, $occurredAt);
 
             if (! $rawResponse) {
                 return false;

@@ -3,6 +3,7 @@
 namespace LaraBug\Tests;
 
 use Closure;
+use LaraBug\LaraBug;
 use LaraBug\ServiceProvider;
 use LaraBug\Http\Compression;
 use LaraBug\Http\RetryBuffer;
@@ -34,6 +35,9 @@ class TestCase extends \Orchestra\Testbench\TestCase
         // A fingerprint callback is registered once per process, so one test
         // registering it would otherwise fingerprint every report after it.
         ExceptionGrouping::fingerprintUsing(null);
+
+        // The same for the report filter.
+        LaraBug::filterReportsUsing(null);
 
         // A directory of its own per test, so an event one test failed to send
         // is never flushed by the next one, nor left in the testbench skeleton.

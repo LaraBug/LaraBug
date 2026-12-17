@@ -10,6 +10,8 @@ use LaraBug\Fakes\LaraBugFake;
 /**
  * @method static void context(array $context)
  * @method static void clearContext()
+ * @method static void fingerprintUsing(?callable $callback)
+ * @method static void filterReportsUsing(?callable $callback)
  * @method static void assertSent(mixed $throwable, ?callable $callback = null)
  * @method static void assertRequestsSent(int $count)
  * @method static void assertNotSent(mixed $throwable, ?callable $callback = null)

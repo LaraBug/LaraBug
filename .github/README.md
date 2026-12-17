@@ -84,6 +84,29 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 
 An exception's own fingerprint wins over the callback. A callback or a `larabugFingerprint()` that throws never stops the report: the exception is then sent without a fingerprint.
 
+## Filtering reports
+
+To change an exception report before it is sent, or to drop it, register a filter once, in the `boot` method of a service provider. It receives the report and the throwable, and returns the report to send, or `null` to send nothing:
+
+```php
+use Throwable;
+use LaraBug\LaraBug;
+
+LaraBug::filterReportsUsing(function (array $report, Throwable $exception) {
+    if ($exception instanceof PaymentDeclined) {
+        return null;
+    }
+
+    $report['exception'] = preg_replace('/\b\d{13,19}\b/', '[card]', $report['exception']);
+
+    return $report;
+});
+```
+
+A filter that throws sends nothing, so a filter written to remove something never lets it through by failing. Pass `null` to remove the filter.
+
+The request's credentials never need a filter: the headers listed in `requests.redact_headers` and the session and `remember_*` cookies are sent as `***`.
+
 ## Retry buffer
 
 When the LaraBug server answers with a 5xx or cannot be reached (a deploy, maintenance mode, an outage), the SDK keeps what it was sending on local disk instead of dropping it. Kept events go out again, oldest first, on the next send that succeeds and from `php artisan larabug:flush`. The package schedules that command every minute while something is waiting, so it only needs `schedule:run`. A flush holds a lock, so two processes never send the same event, and it stops at the first server error. A `Retry-After` header on a 5xx is honoured for up to 10 minutes, and a server that cannot be reached holds sends for 30 seconds, so only the first request pays the timeout.
