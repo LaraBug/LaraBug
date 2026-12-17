@@ -87,22 +87,29 @@ class ServiceProvider extends BaseServiceProvider
             }
         });
 
-        // The scheduled CVE scan, only for an application that asks for it with
-        // the schedule or both trigger. The default, request, adds nothing to
-        // the application's schedule. It takes no withoutOverlapping() or
-        // onOneServer(), since both keep their mutex in the application's
-        // cache. A scan of an unchanged composer.lock is answered as skipped.
-        if (config('larabug.cve.enabled', false)) {
-            $trigger = strtolower((string) config('larabug.cve.trigger', 'request'));
+        // The scheduled CVE scan, only for an application that chose it: the
+        // schedule trigger, which was never the default, or cve.scheduled. Not
+        // both, the default up to 3.9.0, which published configs still carry.
+        // It takes no withoutOverlapping() or onOneServer(), since both keep
+        // their mutex in the application's cache. A scan of an unchanged
+        // composer.lock is answered as skipped.
+        if (config('larabug.cve.enabled', false) && $this->scheduledScanWanted()) {
+            $this->app->booted(function () {
+                $schedule = $this->app->make(Schedule::class);
 
-            if (in_array($trigger, ['schedule', 'both'], true)) {
-                $this->app->booted(function () {
-                    $schedule = $this->app->make(Schedule::class);
-
-                    $this->applyCadence($schedule->command('larabug:scan'), config('larabug.cve.schedule', 'daily'));
-                });
-            }
+                $this->applyCadence($schedule->command('larabug:scan'), config('larabug.cve.schedule', 'daily'));
+            });
         }
+    }
+
+    protected function scheduledScanWanted(): bool
+    {
+        if (strtolower((string) config('larabug.cve.trigger', 'request')) === 'schedule') {
+            return true;
+        }
+
+        // A published config from before 3.9.1 has no such key.
+        return filter_var(config('larabug.cve.scheduled', false), FILTER_VALIDATE_BOOLEAN);
     }
 
     protected function applyCadence($event, string $cadence): void

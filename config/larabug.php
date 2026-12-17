@@ -371,16 +371,23 @@ return [
         |                more whenever LaraBug answers a report saying it has had
         |                none for a day. No scheduler needed, nothing stored.
         |   'schedule' : only by a scheduled larabug:scan. Requires schedule:run.
-        |   'both'     : both of the above.
-        | Only 'schedule' and 'both' add a task to your application's schedule.
+        |   'both'     : the same as 'request' since 3.9.1. It no longer adds a
+        |                schedule; set 'scheduled' below for that.
         | `php artisan larabug:scan` sends it by hand with any of them.
         | Default: request.
         */
         'trigger' => env('LB_CVE_TRIGGER', 'request'),
 
         /*
+        | Add the scheduled larabug:scan to your application's schedule as well,
+        | alongside 'request' or 'both'. 'schedule' adds it without this.
+        | LaraBug adds nothing to your schedule unless you ask. Default: false.
+        */
+        'scheduled' => env('LB_CVE_SCHEDULED', false),
+
+        /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Only used when trigger is 'schedule' or 'both'.
+        | cron expression. Only used when the scan is scheduled.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 
