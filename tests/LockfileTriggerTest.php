@@ -244,9 +244,9 @@ class LockfileTriggerTest extends TestCase
     }
 
     /** @test */
-    public function the_scheduler_runs_the_scan_for_the_schedule_and_both_triggers_only()
+    public function the_scheduler_runs_the_scan_for_the_schedule_trigger_only()
     {
-        foreach (['both' => 1, 'schedule' => 1, 'request' => 0] as $trigger => $expected) {
+        foreach (['both' => 0, 'schedule' => 1, 'request' => 0] as $trigger => $expected) {
             $this->trigger = $trigger;
             $this->refreshApplication();
 

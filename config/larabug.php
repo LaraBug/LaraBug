@@ -343,8 +343,9 @@ return [
     | CVE / Dependency vulnerability scanning
     |--------------------------------------------------------------------------
     |
-    | When enabled, the package periodically scans your composer.lock against
-    | LaraBug's CVE database and surfaces findings as Issues on your project.
+    | When enabled, the package sends your composer.lock to LaraBug, which
+    | checks it against its CVE database and surfaces findings as Issues on
+    | your project.
     | Independent of error and queue tracking — you can install LaraBug just
     | for vulnerability scanning if you want.
     |
@@ -356,7 +357,7 @@ return [
         | Turning this on alone does not start scanning: the project also has to
         | have CVE scanning enabled in LaraBug. Until it does, the server answers
         | a scan with a 403, so leaving this on costs a request after each
-        | composer install and one a day with the default schedule.
+        | composer install.
         |
         | Only package names, versions and a hash of composer.lock ever leave the
         | app. No source, no paths, no env values.
@@ -369,16 +370,24 @@ return [
         |                update (when Composer runs package:discover), and once
         |                more whenever LaraBug answers a report saying it has had
         |                none for a day. No scheduler needed, nothing stored.
-        |   'schedule' : only by the scheduled command. Requires schedule:run.
-        |   'both'     : both of the above.
+        |   'schedule' : only by a scheduled larabug:scan. Requires schedule:run.
+        |   'both'     : the same as 'request' since 3.9.1. It no longer adds a
+        |                schedule; set 'scheduled' below for that.
         | `php artisan larabug:scan` sends it by hand with any of them.
-        | Default: both.
+        | Default: request.
         */
-        'trigger' => env('LB_CVE_TRIGGER', 'both'),
+        'trigger' => env('LB_CVE_TRIGGER', 'request'),
+
+        /*
+        | Add the scheduled larabug:scan to your application's schedule as well,
+        | alongside 'request' or 'both'. 'schedule' adds it without this.
+        | LaraBug adds nothing to your schedule unless you ask. Default: false.
+        */
+        'scheduled' => env('LB_CVE_SCHEDULED', false),
 
         /*
         | Scheduler frequency. 'daily' | 'hourly' | 'twice-daily', or a custom
-        | cron expression. Only used when trigger is 'schedule' or 'both'.
+        | cron expression. Only used when the scan is scheduled.
         */
         'schedule' => env('LB_CVE_SCHEDULE', 'daily'),
 

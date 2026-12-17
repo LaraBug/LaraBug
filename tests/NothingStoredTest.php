@@ -43,6 +43,9 @@ class NothingStoredTest extends TestCase
         $app['config']->set('larabug.environments', ['testing']);
         $app['config']->set('larabug.sleep', 60);
         $app['config']->set('larabug.cve.enabled', true);
+        // Both and scheduled, so the scheduled scan is there to check as well.
+        $app['config']->set('larabug.cve.trigger', 'both');
+        $app['config']->set('larabug.cve.scheduled', true);
 
         // Reset before the application boots, so a write while booting counts.
         SpyCacheStore::$writes = [];
