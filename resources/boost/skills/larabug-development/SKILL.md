@@ -26,7 +26,7 @@ Everything lives in `config/larabug.php`, published with:
 php artisan vendor:publish --provider="LaraBug\ServiceProvider"
 ```
 
-Credentials come from either a DSN or a pair of keys. The DSN wins when both are set.
+Credentials come from either a DSN or a pair of keys. The DSN wins when both are set. Without either, the package collects nothing and sends nothing, which is what a local checkout or a CI run without the keys gets.
 
 ```
 LB_DSN=https://login-key:project-key@www.larabug.com/api/log
@@ -83,7 +83,7 @@ Never do both. An application that keeps the handler registered and also calls `
 
 ### Adding context
 
-Context set before an exception is reported travels with it and is cleared per capture:
+Context set before an exception is reported travels with it. It is cleared per capture, when an Octane request starts and when a queue worker starts the next job:
 
 ```php
 use LaraBug\LaraBug;
@@ -105,6 +105,17 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
     : null);
 ```
 
+### Changing or dropping a report
+
+A filter registered once, in a service provider's `boot`, sees every exception report before it is sent. It returns the report to send, or `null` to send nothing. A filter that throws sends nothing:
+
+```php
+use Throwable;
+use LaraBug\LaraBug;
+
+LaraBug::filterReportsUsing(fn (array $report, Throwable $exception) => $exception instanceof PaymentDeclined ? null : $report);
+```
+
 ### Suppressing noise
 
 - `larabug.except` lists exception classes that are never sent. `NotFoundHttpException` is there by default.
@@ -112,7 +123,7 @@ LaraBug::fingerprintUsing(fn (Throwable $exception) => $exception instanceof Con
 
 ### Identifying the user
 
-An authenticated user is attached automatically. A model is sent via `toArray()`, which usually sends more than you want. Implement the interface to choose:
+An authenticated user is attached automatically, and left out when resolving it fails. A model is sent via `toArray()`, which usually sends more than you want. Implement the interface to choose:
 
 ```php
 use LaraBug\Concerns\Larabugable;
@@ -130,6 +141,8 @@ class User extends Authenticatable implements Larabugable
 
 `larabug.blacklist` holds glob patterns matched against parameter keys, and it already covers passwords, tokens, authorization, card details, names and emails. Add to it rather than replacing it when the application has its own sensitive fields.
 
+An exception report never carries the request's credentials: the headers in `requests.redact_headers` and the session and `remember_*` cookies are sent as `***`.
+
 Request monitoring has its own, separate controls, and the cautious defaults are deliberate:
 
 - `capture_headers` is on, but `redact_headers` replaces `authorization`, `cookie` and friends with a marker.
@@ -143,32 +156,7 @@ Livewire has two of its own, both on, both filtered by `larabug.blacklist` befor
 
 ## Queue jobs
 
-Job tracking is on by default and reports failures at full rate regardless of `jobs.sample_rate`. To opt a specific job in, or to attach tags and metadata:
-
-```php
-use LaraBug\Concerns\Trackable;
-
-class ProcessPayment implements ShouldQueue
-{
-    use Trackable;
-
-    public function larabugTags(): array
-    {
-        return ['billing'];
-    }
-
-    public function larabugMetadata(): array
-    {
-        return ['order_id' => $this->order->id];
-    }
-}
-```
-
-Or track a single dispatch without touching the job class:
-
-```php
-dispatch_tracked(new ProcessPayment($order));
-```
+Job tracking is on by default and reports failures at full rate regardless of `jobs.sample_rate`. Every job is tracked; the `Trackable` traits, `->track()` and `dispatch_tracked()` are deprecated and change nothing, so do not add them.
 
 Filter volume with `jobs.only_queues`, `jobs.ignore_queues` and `jobs.ignore_jobs` before reaching for `sample_rate`.
 
